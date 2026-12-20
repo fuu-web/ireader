@@ -1,6 +1,7 @@
 <template>
-  <!-- 按格式分发：EPUB 走独立阅读器，PDF 走下方 Canvas 阅读器（原有逻辑不动） -->
-  <EpubReaderView v-if="isEpub" :book-id="routeBookId" />
+  <!-- 形态分流：文字型 EPUB 走独立阅读器；其余（PDF/CBZ/MOBI/图片型 EPUB）走下方 canvas 管线。
+       readerKind 未解析（首帧）时只渲染加载层，绝不让 pdf.js 在错误的书上抢跑 -->
+  <EpubReaderView v-if="readerKind === 'epubText'" :book-id="routeBookId" />
   <div
     v-else
     ref="rootEl"
@@ -43,7 +44,7 @@
         </button>
         <SelectMenu
           class="direction-select"
-          :model-value="reader.direction"
+          :model-value="reader.isAutoLayout ? 'auto' : reader.direction"
           :options="DIRECTION_OPTIONS"
           :label="t('reader.direction')"
           @change="onDirectionSelect"
@@ -52,17 +53,23 @@
           @trigger-enter="openDirectionTip"
           @trigger-leave="closeTip"
         />
-        <SelectMenu
-          class="zoom-select"
-          :model-value="reader.zoomMode"
-          :options="ZOOM_MODE_OPTIONS"
-          :label="t('reader.zoom')"
-          @change="onZoomSelect"
-          @open="pinBars"
-          @close="unpinBars"
-          @trigger-enter="openZoomTip"
-          @trigger-leave="closeTip"
-        />
+        <div class="zoom-wrap">
+          <SelectMenu
+            class="zoom-select"
+            :model-value="reader.zoomMode"
+            :options="ZOOM_MODE_OPTIONS"
+            :label="t('reader.zoom')"
+            @change="onZoomSelect"
+            @open="onZoomMenuOpen"
+            @close="unpinBars"
+            @trigger-enter="openZoomTip"
+            @trigger-leave="closeTip"
+          />
+          <!-- 缩放相关的小字提示（长条页退化 / ttb 固定适宽）：贴在菜单正下方，4s 自动消失 -->
+          <Transition name="zoom-note">
+            <p v-if="zoomNote" class="zoom-note">{{ zoomNote }}</p>
+          </Transition>
+        </div>
         <!-- AI 框选翻译：按钮 + 动作下拉（全部隐藏 / 全部折叠 / 全部展开） -->
         <AiReaderMenu
           ref="aiMenuRef"
@@ -70,7 +77,9 @@
           :active="ai.selecting"
           :has-records="hasAiRecords"
           :hidden-all="ai.hiddenAll"
+          :page-busy="ai.pageBusy !== null"
           @toggle="onAiButton"
+          @translate-page="onTranslateWholePage"
           @hide-all="onAiHideAll"
           @collapse-all="onAiCollapseAll"
           @expand-all="onAiExpandAll"
@@ -91,17 +100,31 @@
     </header>
 
     <div ref="pageAreaEl" class="page-area" :class="{ 'is-vertical': isVertical }">
+      <!-- 打开失败：补「重试」，与「返回文库」并列 -->
       <div v-if="loadError" class="state-tip">
         <p>{{ t('reader.loadFailed', { message: loadError }) }}</p>
-        <button @click="goBack">{{ t('reader.backToLibrary') }}</button>
+        <div class="state-actions">
+          <button @click="retryOpen">{{ t('common.retry') }}</button>
+          <button @click="goBack">{{ t('reader.backToLibrary') }}</button>
+        </div>
       </div>
-      <div v-else-if="!reader.doc" class="state-tip">{{ t('reader.loading') }}</div>
+      <!-- 连续 3 页失败：顶部玻璃提示（本次会话关掉后不再弹） -->
+      <Transition name="broken">
+        <div v-if="brokenBanner" class="broken-banner" role="status">
+          <span class="broken-text">{{ t('reader.partialBroken') }}</span>
+          <button @click="retryAllFailed">{{ t('common.retry') }}</button>
+          <button class="broken-close" :aria-label="t('common.close')" @click="dismissBroken">
+            ✕
+          </button>
+        </div>
+      </Transition>
       <!-- 上→下：纵向连续滚动，不播翻页动画，行间固定间隙 -->
       <VerticalScrollView
-        v-else-if="isVertical && verticalSource"
+        v-if="!loadError && isVertical && verticalSource && reader.doc"
         ref="verticalRef"
         :rows="verticalRows"
         :initial-page="initialVerticalPage"
+        :initial-offset="reader.anchorOffset"
         :sizing="verticalSizing"
         :source="verticalSource"
         :ai-book-title="aiBookTitle"
@@ -109,9 +132,10 @@
         :ai-visible="!aiOverlayHidden"
         :ai-page-offset="0"
         @page-change="onVerticalPageChange"
+        @offset="reader.setAnchorOffset"
         @turn="verticalStep"
       />
-      <template v-else>
+      <template v-else-if="!loadError && reader.doc">
         <!-- margin:auto：内容小于视口时居中，超出视口时可滚动到边缘 -->
         <div ref="pageContentEl" class="page-content">
           <div
@@ -121,6 +145,12 @@
           >
             <!-- key 用索引：单双页切换时同位置 canvas 复用同一 DOM，配合 pdf 层的自动取消正确工作 -->
             <canvas :ref="(el) => setCanvasRef(i, el)" />
+            <!-- 单页失败占位：只盖这一页，翻页 / 其它页照常 -->
+            <div v-if="failedPages.has(page)" class="page-failed">
+              <span class="page-failed-icon" aria-hidden="true">⚠</span>
+              <p>{{ t('reader.pageLoadFailed', { page }) }}</p>
+              <button @click.stop="retryPage(page)">{{ t('common.retry') }}</button>
+            </div>
             <!-- AI 译文覆盖层：与页盒同尺寸，按真实页码命中本页记录 -->
             <AiTranslationLayer
               :page="page"
@@ -133,7 +163,29 @@
         <div class="hotzone hotzone-left" @click="onHotzoneClick('left')" />
         <div class="hotzone hotzone-right" @click="onHotzoneClick('right')" />
       </template>
+      <!-- 打开中 / 首帧未上屏：居中玻璃胶囊（不遮画面以外的信息，<8s 只报进度） -->
+      <div v-if="showLoadOverlay" class="load-overlay">
+        <div class="load-card">
+          <p class="load-title">{{ loadTitle }}</p>
+          <div class="load-bar" :class="{ 'is-indeterminate': loadFraction === null }">
+            <i :style="loadFraction === null ? undefined : { width: `${loadPercent}%` }" />
+          </div>
+          <p v-if="slowOpen" class="load-note">{{ t('reader.epubStillWorking') }}</p>
+          <div v-if="verySlowOpen" class="load-actions">
+            <button @click="retryOpen">{{ t('common.retry') }}</button>
+            <button @click="goBack">{{ t('reader.backToLibrary') }}</button>
+          </div>
+        </div>
+      </div>
     </div>
+
+    <!-- 连续框选状态提示：不提示的话，用户框完一处会以为已退出，点页面就多出一个空框 -->
+    <Transition name="zoom-note">
+      <div v-if="ai.selecting && !loadError" class="ai-select-hint">
+        <span class="ai-select-dot" aria-hidden="true" />
+        {{ t('ai.selectingHint') }}
+      </div>
+    </Transition>
 
     <footer class="bottom-bar" :class="{ visible: barsVisible }">
       <span class="page-indicator">{{ currentPageLabel }} / {{ reader.numPages }}</span>
@@ -153,6 +205,11 @@
         @input="onSlide"
         @change="onSlideEnd"
       />
+      <!-- 拖动预览：长图一页占多屏，纯数字页码在拖动时完全没有参考价值 -->
+      <div v-if="previewSrc" class="page-preview" aria-hidden="true">
+        <img :src="previewSrc" alt="" />
+        <span>{{ previewPage }} / {{ reader.numPages }}</span>
+      </div>
       <button
         class="nav-btn"
         :disabled="reader.currentIndex >= reader.spreads.length - 1"
@@ -184,8 +241,17 @@ import type { Direction, ZoomMode } from '../../shared/types'
 import { useReaderStore } from '../stores/reader'
 import { useLibraryStore } from '../stores/library'
 import { useSettingsStore } from '../stores/settings'
+import { ipc } from '../services/ipc'
 import { findSpreadIndexByPage } from '../services/spread'
-import { getFromCache, putToCache, clearCache } from '../services/pageCache'
+import { getFromCache, putToCache, removeFromCache, clearCache } from '../services/pageCache'
+import {
+  probePageSizes,
+  SMART_LONG_PAGE_RATIO,
+  type PageSize,
+} from '../services/pageSize'
+import { isLongPage, planSmartPair } from '../services/smartFit'
+import { imagePageUrl } from '../services/imagePage'
+import { getPdfPageThumb } from '../services/pageThumbnail'
 import type { SelectOption } from '../services/selectMenu'
 import SelectMenu from '../components/ui/SelectMenu.vue'
 import CardTip from '../components/ui/CardTip.vue'
@@ -198,6 +264,7 @@ import {
   type RenderPageOptions,
 } from '../services/pageRenderer'
 import { BURST_SETTLE_MS, canReplayBurst, PDF_ANIM_BUDGET_MS, TurnPolicy } from '../services/turnPolicy'
+import { resolveReaderKind, type ReaderKind } from '../services/readerKind'
 import { createPageDocumentSource } from '../services/verticalSource'
 import type { VerticalPageSource, VerticalRow, VerticalSizing } from '../services/verticalLayout'
 import { cancelTurnCurl, isTurnCurlActive, playTurnCurl } from '../services/turnAnimator'
@@ -229,6 +296,14 @@ import {
   toggleFullscreen,
 } from '../services/fullscreen'
 import { resolveReaderEsc } from '../services/readerEsc'
+import {
+  dprKey,
+  forceRepaint,
+  renderTargetSize,
+  SHARPNESS_FIX,
+  watchDevicePixelRatio,
+} from '../services/renderGeometry'
+import { sampleReaderSharpness } from '../services/sharpnessProbe'
 
 const route = useRoute()
 const router = useRouter()
@@ -239,29 +314,51 @@ const ai = useAiTranslationStore()
 
 /** 当前路由书 id（NaN 表示无有效参数，仅在 reader 路由下有意义） */
 const routeBookId = computed(() => Number(route.params.bookId))
-/** 当前书是否为 EPUB（据此切换阅读器组件） */
-const isEpub = computed(
-  () => library.books.find((b) => b.id === routeBookId.value)?.format === 'epub'
-)
+/**
+ * 阅读器形态：null = 尚未解析（首帧只渲染加载层）。
+ * 文字型 EPUB 走 EpubReaderView，其余一律走本视图的 canvas 管线（含图片型 EPUB）。
+ */
+const readerKind = ref<ReaderKind | null>(null)
+/** 文字型 EPUB：本视图中所有「PDF 链」都必须让路的唯一判据 */
+const isEpubText = computed(() => readerKind.value === 'epubText')
 
-// 顶栏缩放下拉：custom 档位仅在生效时出现，标签带上实际百分比
+// 顶栏缩放下拉：custom 档位仅在生效时出现，标签带上实际百分比；
+// 上→下连续滚动固定适宽（PRD R4b：ttb 只认适宽），其余档位置灰但仍展示，避免菜单项跳动
 const ZOOM_MODE_OPTIONS = computed<SelectOption<ZoomMode>[]>(() => {
+  const lockedToWidth = isVertical.value
   const options: SelectOption<ZoomMode>[] = [
+    // 智能分辨：整页完整可见（单页 contain，双页合并盒共用 scale），首位是默认档
+    { value: 'smart', label: t('reader.smartFit'), disabled: lockedToWidth },
     { value: 'fitWidth', label: t('reader.fitWidth') },
-    { value: 'fitHeight', label: t('reader.fitHeight') },
-    { value: 'original', label: t('reader.original') },
+    { value: 'fitHeight', label: t('reader.fitHeight'), disabled: lockedToWidth },
+    { value: 'original', label: t('reader.original'), disabled: lockedToWidth },
   ]
   if (reader.zoomMode === 'custom') {
     options.push({
       value: 'custom',
       label: t('reader.customZoom', { percent: Math.round(reader.zoomScale * 100) }),
+      disabled: lockedToWidth,
     })
   }
   return options
 })
 
-// 阅读方向：三档（左→右 / 右→左 / 上→下），二态按钮无法表达三态
-const DIRECTION_OPTIONS = computed<SelectOption<Direction>[]>(() => [
+// 阅读方向：四档（智能切换 / 左→右 / 右→左 / 上→下）
+// 智能档只写「智能切换」四个字：顶栏空间紧，带上括号里的当前方向会挤掉相邻控件。
+// 「现在是哪边」由两处承担——切换瞬间的小字提示，以及悬停提示里的「当前：上→下」。
+type DirectionChoice = Direction | 'auto'
+
+/** 方向的文案键必须是有限联合：用 string 再 as 断言，改键名时编译期不会报错，线上会直接显示键名 */
+type AxisLabelKey = 'reader.dirLtr' | 'reader.dirRtl' | 'reader.dirTtb'
+
+const AXIS_LABEL_KEY: Record<Direction, AxisLabelKey> = {
+  ltr: 'reader.dirLtr',
+  rtl: 'reader.dirRtl',
+  ttb: 'reader.dirTtb',
+}
+
+const DIRECTION_OPTIONS = computed<SelectOption<DirectionChoice>[]>(() => [
+  { value: 'auto', label: t('reader.dirAuto') },
   { value: 'ltr', label: t('reader.dirLtr') },
   { value: 'rtl', label: t('reader.dirRtl') },
   { value: 'ttb', label: t('reader.dirTtb') },
@@ -271,7 +368,12 @@ const DIRECTION_OPTIONS = computed<SelectOption<Direction>[]>(() => [
 const DIRECTION_CYCLE: Direction[] = ['ltr', 'rtl', 'ttb']
 
 const barsVisible = ref(false)
-let hideTimer: ReturnType<typeof setTimeout> | null = null
+/**
+ * 定时器句柄：浏览器的 setTimeout 返回值实现了 refresh()（重新开始计时），
+ * 但 TS 的 DOM 类型里没有声明，这里补上可选签名。
+ */
+type RefreshableTimer = ReturnType<typeof setTimeout> & { refresh?: () => void }
+let hideTimer: RefreshableTimer | null = null
 /** 顶栏下拉展开期间锁定可见：鼠标在触发器上移动会反复触发 showBarsTemporarily，只清一次计时器不够 */
 let barsPinned = false
 /** AI 选词期间抑制工具栏：框选需要完整画面，这段时间任何唤出请求都丢弃 */
@@ -290,8 +392,38 @@ function openZoomTip(anchor: HTMLElement) {
   openTipAt(anchor, t('reader.zoom'))
 }
 
+// —— 缩放相关小字提示（菜单正下方，4s 自动消失）——
+// 两种来源共用同一个槽位：长条页退化、ttb 固定适宽。不用 toast，避免盖住画面
+const zoomNote = ref('')
+let zoomNoteTimer: ReturnType<typeof setTimeout> | null = null
+
+function showZoomNote(text: string): void {
+  zoomNote.value = text
+  if (zoomNoteTimer) clearTimeout(zoomNoteTimer)
+  zoomNoteTimer = setTimeout(() => {
+    zoomNoteTimer = null
+    zoomNote.value = ''
+  }, ZOOM_NOTE_MS)
+}
+
+/** 缩放下拉展开：ttb 下解释为什么只有「适宽」可选 */
+function onZoomMenuOpen(): void {
+  pinBars()
+  if (isVertical.value) showZoomNote(t('reader.smartFitUnavailableTtb'))
+}
+
 function openDirectionTip(anchor: HTMLElement) {
-  openTipAt(anchor, t('reader.direction'))
+  // 智能模式下顶栏只写「智能切换」四个字，当前实际方向放在悬停提示里——既不占空间，也不丢信息
+  if (!reader.isAutoLayout) {
+    openTipAt(anchor, t('reader.direction'))
+    return
+  }
+  openTipAt(
+    anchor,
+    t('reader.directionCurrent', {
+      dir: t(AXIS_LABEL_KEY[reader.effectiveDirection]),
+    })
+  )
 }
 
 /** AI 按钮提示：锚点由 AiReaderMenu 透出（不随顶栏按钮文字长度变化） */
@@ -352,6 +484,32 @@ function onAiButton(): void {
   toggleAiSelect()
 }
 
+/**
+ * 整页翻译：把当前页整张图发出去，一次拿回多处文字的框与译文。
+ * 只在横向视图可用——纵向视图的 canvas 在 VerticalScrollView 内部，这里取不到，
+ * 硬取会翻出一个看不见的画布，发出去的是上一页的图。
+ */
+async function onTranslateWholePage(): Promise<void> {
+  if (!aiReady.value) {
+    showAiNotice(t('ai.disabledTip'))
+    return
+  }
+  if (isVertical.value) {
+    showAiNotice(t('ai.wholePageHorizontalOnly'))
+    return
+  }
+  const page = reader.spreads[reader.currentIndex]?.firstPage
+  const canvas = canvasEls.value[0]
+  if (!page || !canvas) return
+  try {
+    const result = await ai.translateWholePage({ page, canvas, bookTitle: bookTitle.value })
+    if (result.empty) showAiNotice(t('ai.wholePageEmpty'))
+    else if (result.saved > 0) showAiNotice(t('ai.wholePageDone', { count: result.saved }))
+  } catch (e) {
+    showAiNotice(localizeError(e))
+  }
+}
+
 // —— 动作下拉：弹层与关闭路径由 AiReaderMenu 自管，视图只接动作与顶栏 pin ——
 /** 展开期间顶栏常显：鼠标在触发器上移动会反复触发 showBarsTemporarily，只清计时器不够 */
 function onAiMenuOpen(): void {
@@ -381,6 +539,17 @@ function onAiExpandAll(): void {
  * 只有真正停手 20ms 才让译文框出现，避免框随动画在页面上闪现抖动。
  */
 const AI_OVERLAY_SETTLE_MS = 20
+/** 缩放小字提示驻留时长（长条页退化 / ttb 固定适宽） */
+const ZOOM_NOTE_MS = 4000
+/** smart 档位 resize 重算防抖：比常规档位更短（PRD 要求 ≤100ms 量级的重排响应） */
+const SMART_RECALC_DEBOUNCE_MS = 120
+/** 常规档位 resize 重算防抖：不卡与不抖的折中 */
+const RESIZE_DEBOUNCE_MS = 200
+/** 打开耗时分级：>8s 追加说明，>30s 给出重试 / 返回 */
+const LOAD_SLOW_MS = 8000
+const LOAD_VERY_SLOW_MS = 30000
+/** 连续失败多少页后提示「本书部分页面无法加载」 */
+const BROKEN_PAGE_STREAK = 3
 /** 门控持有数：渲染与动画可能交错，计数归零才开始停留计时 */
 let aiOverlayHolds = 0
 /** 停留计时器：非空 = 仍在等当前页「稳住」 */
@@ -439,6 +608,63 @@ function playTurnCurlHoldingAi(options: Parameters<typeof playTurnCurl>[0]): voi
 }
 
 const loadError = ref('')
+
+// —— 打开态（T08）：首帧上屏前一直是「打开中」，胶囊盖在黑屏上，避免 >300ms 纯黑 ——
+/** 首屏是否已有一帧内容上屏（false 时显示加载胶囊） */
+const firstFramePainted = ref(false)
+/** 本次打开已渲染的首屏页数 / 首屏总页数（确定进度，不做假百分比） */
+const firstSpreadPainted = ref(0)
+const firstSpreadTarget = ref(0)
+const slowOpen = ref(false)
+const verySlowOpen = ref(false)
+let slowOpenTimer: ReturnType<typeof setTimeout> | null = null
+let verySlowOpenTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 加载胶囊显示条件：形态未解析 / 文档未就绪 / 首帧未上屏，且没有落到错误页 */
+const showLoadOverlay = computed(
+  () => !loadError.value && (!readerKind.value || !reader.doc || !firstFramePainted.value)
+)
+
+/** 标题未知（冷启动书库未加载）时退回通用「加载中」，避免出现「正在打开《加载中…》」 */
+const loadTitle = computed(() => {
+  const title = bookTitle.value
+  return title ? t('reader.epubOpening', { title }) : t('reader.loading')
+})
+
+/** 确定进度：首屏未知（页表阶段）返回 null ⇒ 走不确定扫光 */
+const loadFraction = computed<number | null>(() => {
+  if (firstSpreadTarget.value <= 0) return null
+  return Math.min(1, firstSpreadPainted.value / firstSpreadTarget.value)
+})
+const loadPercent = computed(() =>
+  loadFraction.value === null ? 0 : Math.max(4, Math.round(loadFraction.value * 100))
+)
+
+function startOpenWatch(): void {
+  stopOpenWatch()
+  slowOpen.value = false
+  verySlowOpen.value = false
+  slowOpenTimer = setTimeout(() => (slowOpen.value = true), LOAD_SLOW_MS)
+  verySlowOpenTimer = setTimeout(() => (verySlowOpen.value = true), LOAD_VERY_SLOW_MS)
+}
+
+function stopOpenWatch(): void {
+  if (slowOpenTimer) clearTimeout(slowOpenTimer)
+  if (verySlowOpenTimer) clearTimeout(verySlowOpenTimer)
+  slowOpenTimer = null
+  verySlowOpenTimer = null
+  slowOpen.value = false
+  verySlowOpen.value = false
+}
+
+// —— 单页失败（T08）：只影响该页，不阻塞翻页 ——
+const failedPages = ref<Set<number>>(new Set())
+/** 连续失败计数：任一次成功即归零 */
+let failureStreak = 0
+const brokenBanner = ref(false)
+/** 本次会话关掉后不再弹（内存标记，不落盘） */
+let brokenBannerDismissed = false
+
 /** 与 currentDisplayPages 按索引一一对应的 canvas 引用 */
 const canvasEls = ref<(HTMLCanvasElement | null)[]>([])
 /** 渲染序号：翻页时递增，旧的异步渲染循环据此自我中止 */
@@ -501,8 +727,26 @@ const currentPageLabel = computed(
 )
 
 // —— 上→下（ttb）：纵向连续滚动，全部交由 VerticalScrollView 接管 ——
-const isVertical = computed(() => reader.direction === 'ttb')
+// 用 effectiveDirection 而不是 direction：智能模式下 direction 只是横向页序口径，
+// 真正决定「现在该用哪个视图」的是当前页所在段的轴
+const isVertical = computed(() => reader.effectiveDirection === 'ttb')
 const verticalRef = ref<InstanceType<typeof VerticalScrollView> | null>(null)
+
+/**
+ * 自动切换的可解释性：智能模式下跨段换轴时给一次小字提示。
+ * 手动切方向不提示——那是用户自己点的，画面变了不需要解释；自动变的必须解释，否则会被当成 bug。
+ * 复用缩放下拉的小字槽位（4s 自动消失），不弹 toast 遮挡画面。
+ */
+watch(isVertical, () => {
+  if (!reader.isAutoLayout) return
+  const axis =
+    reader.effectiveDirection === 'ttb'
+      ? t('reader.dirTtb')
+      : reader.effectiveDirection === 'rtl'
+        ? t('reader.dirRtl')
+        : t('reader.dirLtr')
+  showZoomNote(t('reader.autoSwitched', { dir: axis }))
+})
 
 /** 行 = 页组（已按左→右排序），与横向共用 buildSpreads */
 const verticalRows = computed<VerticalRow[]>(() =>
@@ -514,9 +758,12 @@ const initialVerticalPage = computed(
   () => reader.spreads[reader.currentIndex]?.firstPage ?? 1
 )
 
-/** 缩放口径映射：适宽 = 满行宽；适高/自定义 = 按视口高；原尺寸 = 自然尺寸 */
+/** 缩放口径映射：上→下固定适宽（PRD R4b：ttb 只认适宽，其余档位不生效、也不改写用户选择） */
 const verticalSizing = computed<VerticalSizing>(() => {
+  if (isVertical.value) return { mode: 'widthScale', scale: 1 }
+  // 横向不读本计算属性；保留穷尽分支以便新增档位时编译期报错
   switch (reader.zoomMode) {
+    case 'smart':
     case 'fitWidth':
       return { mode: 'widthScale', scale: 1 }
     case 'custom':
@@ -524,9 +771,10 @@ const verticalSizing = computed<VerticalSizing>(() => {
     case 'original':
       return { mode: 'original' }
     case 'fitHeight':
-    default:
       return { mode: 'fitHeight' }
   }
+  const _exhaustive: never = reader.zoomMode
+  return _exhaustive
 })
 
 const verticalSource = computed<VerticalPageSource | null>(() =>
@@ -556,20 +804,30 @@ function onNavStep(delta: 1 | -1): void {
   else reader.prev()
 }
 
-function onDirectionSelect(value: Direction): void {
+function onDirectionSelect(value: DirectionChoice): void {
+  // 选「智能」= 交回自动决定；选任一具体方向 = 永久手动（store 内会置 manual）
+  if (value === 'auto') {
+    reader.setLayoutPolicy('auto')
+    return
+  }
   reader.setDirection(value)
 }
 
-/** r 键三态循环：ltr → rtl → ttb */
+/** r 键：从当前实际方向往下循环；自动模式下这一步同时意味着退出智能 */
 function cycleDirection(): void {
-  const index = DIRECTION_CYCLE.indexOf(reader.direction)
+  const index = DIRECTION_CYCLE.indexOf(reader.effectiveDirection)
   reader.setDirection(DIRECTION_CYCLE[(index + 1) % DIRECTION_CYCLE.length])
 }
 
 onMounted(async () => {
+  // 打开计时从进入路由开始：形态解析（图片型 EPUB 要先建页表）也计入「打开中」
+  startOpenWatch()
   // 键盘监听挂 window：绑在 div 上的 keydown 需要焦点，页面刚打开时焦点在 body ，会导致按键全部失效
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', onResize)
+  // dpr 变化（拖到另一块屏 / 改系统缩放）：resize 不保证触发，需单独监听后按新 dpr 重渲
+  stopDprWatch?.()
+  stopDprWatch = watchDevicePixelRatio(() => rerenderAfterGeometryChange())
   // 阅读计时从进入阅读页开始（PDF/EPUB 共用此路由视图，仅此一处埋点防双计）
   startTracking(routeBookId.value)
   if (!settingsStore.loaded) await settingsStore.load()
@@ -581,36 +839,63 @@ onMounted(async () => {
       // 文库刷新失败不阻断阅读：按 PDF 路径走，失败由 reader.open 报错
     }
   }
-  if (isEpub.value) return // EPUB 由 EpubReaderView 自行打开
+  // 必须先解析形态再决定打开链：图片型 EPUB 也要走本视图的 canvas 管线，
+  // 抢先执行 openBook 会让 pdf.js 去解析一个 zip 包
+  const kind = await syncReaderKind(routeBookId.value)
+  if (kind === 'epubText') return // 文字型 EPUB 由 EpubReaderView 自行打开
   await openBook(routeBookId.value)
 })
 
-// 切换到 EPUB 时收尾 PDF 阅读器（落盘进度、销毁文档、清缓存），
-// 防止 v-else 分支销毁后旧 PDF 文档仍占用资源/进度未落盘
-watch(isEpub, (now) => {
-  if (now) {
-    bookReady = false
-    shown = null
-    turnGen++
-    policy.reset()
-    cancelPrefetch()
-    cancelTurnCurl()
-    reader.close()
-    clearCache()
-    loadError.value = ''
-    // 不动共享的 AI 记录：冷启动直接进 EPUB 时本 watch 会因「文库加载后格式变为 epub」触发，
-    // 此时 EpubReaderView 可能已 ai.load(id)，在这里 reset 会把刚载入的译文清空
+/**
+ * 解析并落定当前书的阅读器形态（带会话缓存，非 EPUB 不产生 IPC）。
+ * 解析失败时 resolveReaderKind 内部已回退 epubText，这里不需要额外兜底。
+ */
+async function syncReaderKind(id: number): Promise<ReaderKind> {
+  if (!Number.isFinite(id)) {
+    readerKind.value = 'pdfLike'
+    return readerKind.value
   }
+  const format = library.books.find((b) => b.id === id)?.format ?? 'pdf'
+  const kind = await resolveReaderKind(id, format)
+  readerKind.value = kind
+  return kind
+}
+
+/** 收尾 canvas 管线（落盘进度、销毁文档、清缓存）：切到文字型 EPUB 时调用，幂等 */
+function teardownCanvasReader(): void {
+  bookReady = false
+  shown = null
+  turnGen++
+  policy.reset()
+  cancelPrefetch()
+  cancelTurnCurl()
+  stopOpenWatch()
+  reader.close()
+  clearCache()
+  loadError.value = ''
+  // 不动共享的 AI 记录：冷启动直接进 EPUB 时本函数会因「形态解析完成」触发，
+  // 此时 EpubReaderView 可能已 ai.load(id)，在这里 reset 会把刚载入的译文清空
+}
+
+// 形态切到文字型 EPUB：收尾 canvas 阅读器，防止 v-else 分支销毁后旧文档仍占用资源/进度未落盘
+watch(isEpubText, (now) => {
+  if (now) teardownCanvasReader()
 })
 
 // 同一组件内切换书籍（上一本/下一本）：路由仅参数变化、组件复用，需重新加载；
 // 返回文库时参数消失，不触发重载（组件随即卸载，由 onBeforeUnmount 收尾）
 watch(
   () => route.params.bookId,
-  (id) => {
+  async (id) => {
     const nid = Number(id)
     if (!Number.isFinite(nid) || nid === reader.bookId) return
     startTracking(nid) // 换书切段：Timer 内部先结算旧书再开始新书
+    // 形态可能跨类（PDF → 文字型 EPUB 等）：必须先重判，再由新形态决定打开链
+    const kind = await syncReaderKind(nid)
+    if (kind === 'epubText') {
+      teardownCanvasReader()
+      return
+    }
     void openBook(nid)
   }
 )
@@ -620,7 +905,7 @@ watch(loadError, (e) => setTrackingPaused(Boolean(e)))
 
 /** 按 bookId 打开（可重入：上一本/下一本切换走同一路由不同参数）。首调时 close 为空操作 */
 async function doOpen(id: number) {
-  if (isEpub.value) return // EPUB 不经过 PDF 打开链
+  if (isEpubText.value) return // 文字型 EPUB 不经过 canvas/PDF 打开链
   loadError.value = ''
   bookReady = false
   shown = null
@@ -629,6 +914,15 @@ async function doOpen(id: number) {
   clearBurstSession()
   cancelPrefetch()
   cancelTurnCurl()
+  // 打开态与失败态按「本次打开」重置：换书后旧书的失败页占位不得残留
+  firstFramePainted.value = false
+  firstSpreadPainted.value = 0
+  firstSpreadTarget.value = 0
+  failedPages.value = new Set()
+  failureStreak = 0
+  brokenBanner.value = false
+  brokenBannerDismissed = false
+  startOpenWatch()
   reader.close() // 落盘上一本进度（flushProgress）并销毁旧 PDF 文档
   clearCache() // 位图缓存属于上一本书
   void ai.load(id) // 译文记录按书隔离：换书即换一批覆盖层内容（store 内部丢弃过期结果）
@@ -639,26 +933,79 @@ async function doOpen(id: number) {
  *  否则前一本书的进度落盘与文档销毁会丢失，且并发 open 完成顺序颠倒会停在错误的书上 */
 let openChain: Promise<void> = Promise.resolve()
 function openBook(id: number) {
-  if (isEpub.value) return // EPUB 由 EpubReaderView 处理，不进 PDF 链
+  if (isEpubText.value) return // 文字型 EPUB 由 EpubReaderView 处理，不进 canvas 链
   openChain = openChain.then(() => doOpen(id))
   void openChain
     .then(async () => {
-      if (isEpub.value) return // 打开期间已切到 EPUB：本文档链不再接管画面
+      if (isEpubText.value) return // 打开期间已切到文字型 EPUB：本文档链不再接管画面
       await nextTick()
+      // 首屏页数：加载胶囊的「确定进度」分母（页组已由 store 建好）
+      firstSpreadTarget.value = currentDisplayPages.value.length
       await renderCurrentSpread()
       resetPageScroll('top') // 新书/切换书籍从页首开始，避免复用组件残留旧滚动位置
       bookReady = true
+      firstFramePainted.value = true // 首帧已上屏：撤下加载胶囊
+      stopOpenWatch()
       showBarsTemporarily()
     })
     .catch((e) => {
+      stopOpenWatch()
       loadError.value = localizeError(e)
     })
+}
+
+/**
+ * 单页失败重试：清该页缓存后重渲当前页组（其余页命中缓存，只有它真的重渲）。
+ * 不阻塞翻页：重试期间照常可翻。
+ */
+function retryPage(page: number): void {
+  const bookId = reader.bookId
+  if (bookId == null) return
+  removeFromCache(bookId, page)
+  const next = new Set(failedPages.value)
+  next.delete(page)
+  failedPages.value = next
+  void renderCurrentSpread({ fade: false })
+}
+
+/** 顶部「部分页面无法加载」的重试：清掉全部失败页缓存后整组重渲 */
+function retryAllFailed(): void {
+  const bookId = reader.bookId
+  if (bookId == null) return
+  for (const page of failedPages.value) removeFromCache(bookId, page)
+  failedPages.value = new Set()
+  failureStreak = 0
+  brokenBanner.value = false
+  void renderCurrentSpread({ fade: false })
+}
+
+/** 关闭顶部提示：本次会话不再弹（内存标记，不落盘） */
+function dismissBroken(): void {
+  brokenBannerDismissed = true
+  brokenBanner.value = false
+}
+
+/** 打开失败 / 打开过久的重试：重走同一条 openBook 链 */
+function retryOpen(): void {
+  const id = reader.bookId ?? routeBookId.value
+  if (!Number.isFinite(id)) return
+  loadError.value = ''
+  failedPages.value = new Set()
+  failureStreak = 0
+  brokenBanner.value = false
+  startOpenWatch()
+  openBook(id)
 }
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('resize', onResize)
+  stopDprWatch?.()
+  stopDprWatch = null
   if (hideTimer) clearTimeout(hideTimer)
+  stopOpenWatch()
+  if (zoomNoteTimer) clearTimeout(zoomNoteTimer)
+  zoomNoteTimer = null
   bookReady = false
   shown = null
   policy.reset()
@@ -738,8 +1085,11 @@ watch(isVertical, (vertical) => {
 function renderSliderFrame(): void {
   const bookId = reader.bookId
   if (bookId == null) return
-  const sig = cacheSignature()
-  const snaps = currentDisplayPages.value.map((p) => getFromCache(bookId, p, sig))
+  // 拖动帧是同步路径：用最近一次计划（smart 双页的计划需要探针，此时多半已就绪）。
+  // 计划未就绪时 plannedSize 退静态估算 ⇒ 缓存必然 miss ⇒ 保持当前画面，绝不贴错位位图
+  const snaps = currentDisplayPages.value.map((p) =>
+    getFromCache(bookId, p, cacheSignature(plannedSize(p)))
+  )
   if (!snaps.every(Boolean)) return
   snaps.forEach((s, i) => {
     const d = canvasEls.value[i]
@@ -843,7 +1193,7 @@ async function runTurnPassInner(): Promise<void> {
     target,
     from: fromSnap,
     to: toSnap,
-    fromRight: (indexDelta > 0) === (reader.direction === 'ltr'),
+    fromRight: (indexDelta > 0) === (reader.effectiveDirection === 'ltr'),
     zIndex: 1, // 低于控制栏（z3）：翻页动画不遮挡顶部/底部工具栏
   })
 }
@@ -929,7 +1279,7 @@ function finishBurstCurl(): void {
     target,
     from: fromSnap,
     to: toSnap,
-    fromRight: (dir === 'forward') === (reader.direction === 'ltr'),
+    fromRight: (dir === 'forward') === (reader.effectiveDirection === 'ltr'),
     zIndex: 1, // 低于控制栏 z3，与主翻页 / 滑块补播一致
   })
   // 卷曲首帧已画出起点全幅 → 双 rAF 后揭罩（带画布身份校验，绝不揭后续新会话的遮罩）
@@ -1003,6 +1353,8 @@ function snapshotForTurn(viewport: boolean): HTMLCanvasElement | null {
 watch(
   () => [reader.zoomMode, reader.zoomScale] as const,
   async () => {
+    // 切档复位：从 original / custom>100% 切回 smart 时不得残留上一档的滚动位移
+    resetPageScroll('top')
     // 几何已变：旧覆盖层按旧尺寸合成必须立即揭除，预取作废
     cancelTurnCurl()
     cancelPrefetch()
@@ -1023,26 +1375,135 @@ function setCanvasRef(i: number, el: unknown) {
   canvasEls.value[i] = el as HTMLCanvasElement | null
 }
 
-/** 当前缩放模式下的渲染目标尺寸（original 返回空对象即 100%）。
- *  不留边距：适高填满视口高度，适宽填满视口宽度，页面贴边 100% 显示 */
-function zoomRenderOptions(): Pick<RenderPageOptions, 'targetWidth' | 'targetHeight'> {
-  const vw = window.innerWidth
-  const vh = window.innerHeight
+/** 渲染视口（清晰度修复 §4.2）：优先 .page-area 容器实测尺寸，与显示盒严格同源；
+ *  关闭 containerSize 开关时回退旧的窗口视口口径（DEV 二分对照用） */
+function renderViewport(): { width: number; height: number } {
+  return SHARPNESS_FIX.containerSize
+    ? renderTargetSize(pageAreaEl.value)
+    : { width: window.innerWidth, height: window.innerHeight }
+}
+
+/** 单页渲染尺寸（RenderPageOptions 的尺寸子集），计划表的值类型 */
+type PageRenderSize = Pick<RenderPageOptions, 'targetWidth' | 'targetHeight' | 'fitBox'>
+/** 渲染计划：页码 → 该页的目标尺寸（smart 双页每页不同，其余档位全表同值） */
+type RenderPlan = Map<number, PageRenderSize>
+
+/**
+ * 非 smart 档位的尺寸（与 smart 之前的实现逐字一致）：
+ * original 返回空对象即 100%；适高填满视口高度、适宽填满视口宽度（双页各占一半）。
+ */
+function staticPageSize(): PageRenderSize {
+  const { width: vw, height: vh } = renderViewport()
   switch (reader.zoomMode) {
     case 'fitWidth':
       // 双页取两页合并宽度平分给每页（对页紧贴，无间隙补偿）
-      return {
-        targetWidth: reader.mode === 'double' ? Math.floor(vw / 2) : vw,
-      }
+      return { targetWidth: reader.mode === 'double' ? Math.floor(vw / 2) : vw }
     case 'original':
       return {}
     case 'custom':
       // 自定义以适高为基准缩放（scale 25%–400%）
       return { targetHeight: Math.round(vh * reader.zoomScale) }
     case 'fitHeight':
-    default:
       return { targetHeight: vh }
+    case 'smart':
+      // smart 单页：渲染器自己按自然尺寸 contain，无需探针（双页走 buildRenderPlan 的合并盒分支）
+      return { fitBox: { width: vw, height: vh } }
   }
+  // 穷尽检查：新增缩放档时这里编译报错，避免静默落到「默认适高」
+  const _exhaustive: never = reader.zoomMode
+  return _exhaustive
+}
+
+/** 计划输入签名：视口 + dpr + 模式 + 档位。输入不变 ⇒ 计划不变（探针结果本身已缓存） */
+function planInputSignature(): string {
+  const vp = renderViewport()
+  return `${vp.width}x${vp.height}@${dprKey()}:${reader.mode}:${reader.zoomMode}:${reader.zoomScale}`
+}
+
+/** 最近一次构建的计划：prefetch 与首屏因此共用同一份，拖动帧也能同步读到 */
+let livePlan: { key: string; plan: RenderPlan } | null = null
+
+/**
+ * 按页算渲染尺寸（T07 核心）：smart 需要探针自然尺寸，因此是异步的。
+ * - 单页 / 不配对：落回 staticPageSize（smart = 整屏 contain）
+ * - 双页 smart：每页在「半屏盒 (vw/页数, vh)」里各自 contain（planSmartPair，见 smartFit.ts）——
+ *   竖版页都能顶满高度、分辨率与单页模式同源，两页不再共用比例，因此不会出现较矮页上下黑边
+ * - 探针失败（坏页 / 图读不出）：同样按各自半屏盒 contain，不黑屏也不裁切
+ * - 超长条漫：仅该页退化为适宽（targetWidth = 半屏盒宽），不拖累同组另一页
+ */
+async function buildRenderPlan(pages: number[]): Promise<RenderPlan> {
+  const key = planInputSignature()
+  const reusable = livePlan && livePlan.key === key ? livePlan.plan : new Map<number, PageRenderSize>()
+  const missing = pages.filter((page) => !reusable.has(page))
+  if (missing.length === 0) {
+    livePlan = { key, plan: reusable }
+    return reusable
+  }
+
+  const { width: vw, height: vh } = renderViewport()
+  const doc = reader.doc
+  // 双页成对（pages>1）：整组一起算计划，保证即使只有一页未缓存，半屏盒也按总页数均分
+  const smartDoublePair = reader.zoomMode === 'smart' && reader.mode === 'double' && pages.length > 1
+  if (smartDoublePair && doc) {
+    const sizes = await probePageSizes(doc, pages)
+    const ordered = pages.map((page) => sizes.get(page))
+    if (ordered.every((size): size is PageSize => Boolean(size))) {
+      const planned = planSmartPair(ordered as PageSize[], { width: vw, height: vh })
+      if (planned.degraded) showZoomNote(t('reader.smartFitLongPage'))
+      pages.forEach((page, i) => reusable.set(page, planned.targets[i]))
+    } else {
+      const box = { width: Math.max(1, Math.floor(vw / pages.length)), height: vh }
+      for (const page of missing) reusable.set(page, { fitBox: box })
+    }
+  } else if (reader.zoomMode === 'smart' && doc) {
+    // smart 单页：探一次自然尺寸，只为识别超长条漫。普通页仍落回视口 contain（显示与探针无关），
+    // 条漫改「适宽」——必须写进计划而不是渲染后再纠正，否则计划永远停在 fitBox，
+    // 每次重新进入该页都会「contain 渲染 → 发现超长 → 再适宽重渲」白渲染一遍
+    const sizes = await probePageSizes(doc, missing)
+    let hinted = false
+    for (const page of missing) {
+      const size = sizes.get(page)
+      if (size && isLongPage(size)) {
+        reusable.set(page, { targetWidth: vw })
+        if (!hinted) {
+          hinted = true
+          showZoomNote(t('reader.smartFitLongPage'))
+        }
+      } else {
+        reusable.set(page, { fitBox: { width: vw, height: vh } })
+      }
+    }
+  } else {
+    const size = staticPageSize()
+    for (const page of missing) reusable.set(page, size)
+  }
+
+  livePlan = { key, plan: reusable }
+  return reusable
+}
+
+/** 单页尺寸签名：进缓存 key，防止「同页不同计划」的位图互相复用（双页 smart 最易踩） */
+function sizeSignature(size: PageRenderSize): string {
+  if (size.fitBox) return `box${size.fitBox.width}x${size.fitBox.height}`
+  if (size.targetWidth) return `w${size.targetWidth}`
+  if (size.targetHeight) return `h${size.targetHeight}`
+  return 'natural'
+}
+
+/** 缓存签名：容器实测视口/模式/缩放 + dpr + 该页目标尺寸，任一变化都会使旧位图自然失效。
+ *  v4 前缀：签名纳入容器尺寸与 dpr（换屏 / 改系统缩放会改变 dpr，旧位图不能复用） */
+function cacheSignature(size: PageRenderSize): string {
+  const vp = renderViewport()
+  return `v4:${vp.width}x${vp.height}@${dprKey()}:${reader.mode}:${reader.zoomMode}:${reader.zoomScale}:${sizeSignature(size)}`
+}
+
+/** 同步取某页的计划尺寸：计划就绪直接用；拖动帧等计划未就绪时按档位静态估算（只用于读缓存） */
+function plannedSize(page: number): PageRenderSize {
+  if (livePlan && livePlan.key === planInputSignature()) {
+    const hit = livePlan.plan.get(page)
+    if (hit) return hit
+  }
+  return staticPageSize()
 }
 
 // 滑块拖动状态（声明在 blit 之前供其读取）：拖动期间贴图跳过淡入，避免高频闪烁
@@ -1053,17 +1514,13 @@ let slideDir: 'forward' | 'back' | null = null
 /** 起点快照是否用了视口裁剪：决定松手后 to 快照与卷曲目标 */
 let slideFromViewport = false
 
-/** 缓存签名：视口/模式/缩放任一变化都会使旧位图自然失效。
- *  v2 前缀：渲染尺寸去掉 MARGIN 边距后与旧位图不兼容，前缀变更使旧缓存整体失效 */
-function cacheSignature(): string {
-  return `v2:${window.innerWidth}x${window.innerHeight}:${reader.mode}:${reader.zoomMode}:${reader.zoomScale}`
-}
-
 /** 将已渲染好的位图同步贴到显示 canvas；贴图时重播短淡入，柔和化慢路径渲染的突现感。
  *  fade=false（瞬切/拖动）只写位图：跳过强制 reflow 与淡入，避免连翻时反复闪烁 */
 function blit(src: HTMLCanvasElement, dst: HTMLCanvasElement, fade = true): void {
-  dst.width = src.width
-  dst.height = src.height
+  // 尺寸相同就不要重设：给 canvas.width 赋值会无条件清空画布并重分配后备存储，
+  // 连翻时每页触发两次，是纯浪费（还会让 GPU 纹理反复重建）
+  if (dst.width !== src.width) dst.width = src.width
+  if (dst.height !== src.height) dst.height = src.height
   dst.style.width = src.style.width
   dst.style.height = src.style.height
   dst.getContext('2d')?.drawImage(src, 0, 0)
@@ -1071,6 +1528,58 @@ function blit(src: HTMLCanvasElement, dst: HTMLCanvasElement, fade = true): void
   dst.style.animation = 'none'
   void dst.offsetWidth // 强制 reflow 以重启动画
   dst.style.animation = ''
+}
+
+/** 首屏进度：只统计首次打开的首屏，用于加载胶囊的「确定进度」（不造假百分比） */
+function noteFirstPaint(): void {
+  if (firstFramePainted.value) return
+  firstSpreadPainted.value += 1
+}
+
+/** 单页渲染成功：连续失败计数归零，并摘掉该页的旧占位（只摘自己，邻页失败不受影响） */
+function notePagePainted(page: number): void {
+  failureStreak = 0
+  if (!failedPages.value.has(page)) return
+  const next = new Set(failedPages.value)
+  next.delete(page)
+  failedPages.value = next
+}
+
+/** 单页渲染失败：登记占位与连续失败计数，不向上抛（不拖垮整组、不阻塞翻页） */
+function notePageFailure(page: number, error: unknown): void {
+  console.error(`[reader] 渲染第 ${page} 页失败`, error)
+  // 同时落主进程日志：渲染进程的 console 在生产里既看不见也拿不到，
+  // 而「某页打不开」恰恰是最难复现、最需要现场信息的一类反馈
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  ipc.log.write('error', `渲染第 ${page} 页失败 — ${detail}`)
+  const next = new Set(failedPages.value)
+  next.add(page)
+  failedPages.value = next
+  failureStreak += 1
+  if (failureStreak >= BROKEN_PAGE_STREAK && !brokenBannerDismissed) brokenBanner.value = true
+}
+
+/**
+ * 超长条漫在 smart 单页下会 contain 成一条细线：渲染完成后量一下比值，
+ * 命中就当场按「适宽」重绘（仍在离屏 canvas 上，只上屏最终帧，不存在先错后正）。
+ * @returns 是否发生了退化重绘
+ */
+async function degradeLongPage(
+  doc: PageDocument,
+  page: number,
+  size: PageRenderSize,
+  offscreen: HTMLCanvasElement
+): Promise<boolean> {
+  if (reader.zoomMode !== 'smart' || size.targetWidth) return false
+  if (offscreen.height <= 0 || offscreen.width <= 0) return false
+  if (offscreen.height / offscreen.width < SMART_LONG_PAGE_RATIO) return false
+  const columns = Math.max(1, currentDisplayPages.value.length)
+  await renderPageToCanvas(doc, page, {
+    canvas: offscreen,
+    targetWidth: Math.max(1, Math.floor(renderViewport().width / columns)),
+  })
+  showZoomNote(t('reader.smartFitLongPage'))
+  return true
 }
 
 /** 渲染单页：缓存命中直接贴图（≤100ms 上屏），未命中渲染到离屏 canvas 后入缓存。
@@ -1081,20 +1590,26 @@ async function paintPage(
   page: number,
   display: HTMLCanvasElement,
   seq: number,
-  fade: boolean
+  fade: boolean,
+  size: PageRenderSize
 ): Promise<void> {
   const bookId = reader.bookId
   if (bookId == null) return
-  const sig = cacheSignature()
+  const sig = cacheSignature(size)
   const cached = getFromCache(bookId, page, sig)
   if (cached) {
     if (seq === renderSeq) blit(cached, display, fade)
+    noteFirstPaint()
+    notePagePainted(page)
     return
   }
   const offscreen = document.createElement('canvas')
-  await renderPageToCanvas(doc, page, { canvas: offscreen, ...zoomRenderOptions() })
+  await renderPageToCanvas(doc, page, { canvas: offscreen, ...size })
+  await degradeLongPage(doc, page, size, offscreen)
   putToCache(bookId, page, sig, offscreen)
   if (seq === renderSeq) blit(offscreen, display, fade)
+  noteFirstPaint()
+  notePagePainted(page)
 }
 
 /**
@@ -1118,14 +1633,19 @@ async function renderCurrentSpread(options: { fade?: boolean } = {}): Promise<bo
     const firstPage = reader.spreads[index]?.firstPage ?? 0
     const navCount = reader.navCount
     const pages = currentDisplayPages.value.slice()
+    // 渲染计划先行：smart 双页要等探针出两页自然尺寸，再一次性并行渲染（不存在「先旧 scale 一帧」）
+    const plan = await buildRenderPlan(pages)
+    if (seq !== renderSeq) return false
     // 双页并行渲染：松手后的等待时间近似减半；作废检查在 paintPage 内部按 seq 拦截
     await Promise.all(
       pages.map((page, i) => {
         const display = canvasEls.value[i]
         if (!display) return Promise.resolve()
-        return paintPage(doc, page, display, seq, fade).catch((e) => {
-          // 单页损坏不拖垮整组
-          console.error(`[reader] 渲染第 ${page} 页失败`, e)
+        const size = plan.get(page) ?? staticPageSize()
+        return paintPage(doc, page, display, seq, fade, size).catch((e) => {
+          // 单页损坏不拖垮整组：该页出占位，其余页照常。
+          // 被更新轮次作废的旧渲染失败不算「本页坏」，只记账不上屏
+          if (seq === renderSeq) notePageFailure(page, e)
         })
       })
     )
@@ -1169,21 +1689,42 @@ async function prefetchNeighbors(doc: PageDocument, token: number): Promise<void
   const count = settingsStore.settings.preloadSpreads
   if (count <= 0 || reader.bookId == null) return
   const bookId = reader.bookId
-  const sig = cacheSignature() // 一次性捕获：循环中视口/缩放变化则整轮结果不写入
+  // 计划必须按「页组」分批算：smart 双页的合并盒只对同一屏的两页成立，
+  // 把 4 个邻页并成一组会算出错误的共用 scale。buildRenderPlan 内部按输入签名复用，
+  // 因此这里的计划与首屏用的是同一份（不会把错尺寸写进 pageCache）
+  const groups: number[][] = []
   const order: number[] = []
   for (let s = reader.currentIndex + 1; s <= reader.currentIndex + count; s++) {
-    order.push(...(reader.spreads[s]?.pages ?? []))
+    const pages = reader.spreads[s]?.pages ?? []
+    if (pages.length) {
+      groups.push(pages)
+      order.push(...pages)
+    }
   }
   const prev = reader.spreads[reader.currentIndex - 1]
-  if (prev) order.push(...prev.pages)
+  if (prev?.pages.length) {
+    groups.push(prev.pages)
+    order.push(...prev.pages)
+  }
+  const plan: RenderPlan = new Map()
+  for (const group of groups) {
+    const sub = await buildRenderPlan(group)
+    for (const page of group) {
+      const size = sub.get(page)
+      if (size) plan.set(page, size)
+    }
+    if (token !== prefetchSeq) return
+  }
 
   for (const page of order) {
     if (token !== prefetchSeq) return // 已翻页，作废旧预取
+    const size = plan.get(page) ?? staticPageSize()
+    const sig = cacheSignature(size) // 一次性捕获：循环中视口/缩放变化则整轮结果不写入
     if (getFromCache(bookId, page, sig)) continue
     const offscreen = document.createElement('canvas')
     prefetchCanvas = offscreen
     try {
-      await renderPageToCanvas(doc, page, { canvas: offscreen, ...zoomRenderOptions() })
+      await renderPageToCanvas(doc, page, { canvas: offscreen, ...size })
     } catch {
       continue // 预取失败静默，翻到时再按未命中处理
     } finally {
@@ -1237,7 +1778,7 @@ function onHotzoneClick(side: 'left' | 'right') {
     verticalStep(side === 'right' ? 1 : -1)
     return
   }
-  const forward = reader.direction === 'ltr' ? side === 'right' : side === 'left'
+  const forward = reader.effectiveDirection === 'ltr' ? side === 'right' : side === 'left'
   forward ? reader.next() : reader.prev()
 }
 
@@ -1245,8 +1786,43 @@ function onHotzoneClick(side: 'left' | 'right') {
 // 从最后瞬切前画面到目标画面的翻页动画——全程只有松手这一次动画。
 // 状态声明在 blit 之前；sliderActive 是精确状态而非时间窗：慢速拖动间隔再长也不会漏出动画；
 // sliderUntil 仅作 change 意外丢失时的兜底恢复
+/** 滑块预览：页码 + 缩略图。图片型直接用 ireader:// 地址（浏览器自带缩放），PDF 走缩略图服务 */
+const previewPage = ref<number | null>(null)
+const previewSrc = ref('')
+let previewToken = 0
+
+async function showPreview(index: number): Promise<void> {
+  const spread = reader.spreads[index]
+  if (!spread) return
+  const page = spread.firstPage
+  previewPage.value = page
+  const doc = reader.doc
+  const bookId = reader.bookId
+  if (!doc || bookId == null) return
+  if (doc.kind === 'image') {
+    previewSrc.value = imagePageUrl(doc.format, bookId, page)
+    return
+  }
+  // PDF 缩略图是异步渲染的：用令牌作废迟到的结果，避免快速拖动时缩略图来回跳
+  const token = ++previewToken
+  try {
+    const url = await getPdfPageThumb(bookId, page)
+    if (token === previewToken) previewSrc.value = url
+  } catch {
+    if (token === previewToken) previewSrc.value = ''
+  }
+}
+
+function hidePreview(): void {
+  previewToken += 1
+  previewPage.value = null
+  previewSrc.value = ''
+}
+
 function onSlide(e: Event) {
   const idx = Number((e.target as HTMLInputElement).value)
+  // 预览先更新再走原本的瞬切逻辑：即使 idx 与当前一致，用户也想看到「现在拖到哪」
+  void showPreview(idx)
   if (idx === reader.currentIndex) return
   // 纵向：拖动即滚到目标行顶部，不截快照、不进入动画
   if (isVertical.value) {
@@ -1271,6 +1847,7 @@ function onSlide(e: Event) {
 }
 
 function onSlideEnd() {
+  hidePreview()
   // 纵向无松手补播
   if (isVertical.value) return
   const fromSnap = slideFromSnap
@@ -1300,7 +1877,7 @@ async function finishSlide(
   if (!target) return
   const toSnap = snapshotForTurn(viewport)
   if (!toSnap) return
-  const fromRight = (dir === 'forward') === (reader.direction === 'ltr')
+  const fromRight = (dir === 'forward') === (reader.effectiveDirection === 'ltr')
   playTurnCurlHoldingAi({
     container: rootEl.value,
     target,
@@ -1313,8 +1890,9 @@ async function finishSlide(
 
 let wheelLock = false
 function onWheel(e: WheelEvent) {
-  // 选词模式：只保留 Ctrl/Cmd 缩放与原生滚动，绝不翻页（拖框与滚轮翻页会互相干扰）
-  if (ai.selecting && !e.ctrlKey && !e.metaKey) return
+  // 选词模式曾经在这里整体拦掉滚轮，理由是「拖框与滚轮翻页互相干扰」。
+  // 实际这两个动作在时间上互斥（拖动时手在按着），真正的干扰是「翻页后用户不知道自己还在选词」，
+  // 那是提示问题，不该用禁掉翻页来掩盖——否则连续框选时用户会被锁死在当前页。
   // 纵向：交给滚动容器原生滚动，仅保留 Ctrl/Cmd 缩放
   if (isVertical.value) {
     if (e.ctrlKey || e.metaKey) {
@@ -1421,11 +1999,24 @@ function showBarsTemporarily(ms = 3000) {
   // AI 选词期间唯一门控：鼠标移边 / 菜单回调的唤出请求在这里统一失效
   if (barsSuppressedByAi) return
   barsVisible.value = true
-  if (hideTimer) clearTimeout(hideTimer)
-  hideTimer = null
-  // 下拉展开期间只保持可见、不启动隐藏计时：鼠标在触发器附近移动会反复调用本函数
-  if (barsPinned) return
-  hideTimer = setTimeout(() => (barsVisible.value = false), ms)
+  if (barsPinned) {
+    // 下拉展开期间只保持可见、不启动隐藏计时
+    if (hideTimer) {
+      clearTimeout(hideTimer)
+      hideTimer = null
+    }
+    return
+  }
+  // 计时器已在跑就原地续期，不重建：鼠标停在上下 64px 热区内时本函数每秒会被调 60 次，
+  // 每次都 clear+set 纯属浪费，而且会让「续期」这个意图在代码里读不出来
+  if (hideTimer) {
+    if (hideTimer.refresh) {
+      hideTimer.refresh()
+      return
+    }
+    clearTimeout(hideTimer)
+  }
+  hideTimer = setTimeout(() => (barsVisible.value = false), ms) as RefreshableTimer
 }
 
 /** 立即隐藏并清掉隐藏计时（选词进/出共用，避免残留计时把工具栏提前收起） */
@@ -1525,20 +2116,50 @@ function onMouseUp() {
 }
 
 let resizeTimer: ReturnType<typeof setTimeout> | null = null
-function onResize() {
-  // 纵向由 VerticalScrollView 的 ResizeObserver 自行重排重渲；EPUB 尺寸由 EpubReaderView 自己处理
-  if (isVertical.value || isEpub.value) return
-  if (resizeTimer) clearTimeout(resizeTimer)
-  // 防抖：连续拖拽窗口只重渲最后一帧；缓存签名含视口尺寸，旧位图与旧覆盖层自动失效
-  resizeTimer = setTimeout(() => {
-    clearBurstSession()
-    cancelTurnCurl()
-    cancelPrefetch()
-    // 重排期间淡出译文框，避免旧位置停留的框浮在新页面尺寸上
-    holdAiOverlay()
-    void renderCurrentSpread().finally(() => releaseAiOverlay())
-  }, 200)
+/** 监听 dpr 变化（换屏 / 改系统缩放）的清理函数 */
+let stopDprWatch: (() => void) | null = null
+
+/**
+ * 视口尺寸 / 全屏态 / dpr 变化后的统一重渲：作废旧动画与预取，按最新实测尺寸重渲当前页组。
+ * 纵向由 VerticalScrollView 的 ResizeObserver 自管；文字型 EPUB 由 EpubReaderView 自管。
+ */
+function rerenderAfterGeometryChange(): void {
+  if (isVertical.value || isEpubText.value) return
+  clearBurstSession()
+  cancelTurnCurl()
+  cancelPrefetch()
+  // 重排期间淡出译文框，避免旧位置停留的框浮在新页面尺寸上
+  holdAiOverlay()
+  void renderCurrentSpread().finally(() => releaseAiOverlay())
 }
+
+function onResize() {
+  // 纵向由 VerticalScrollView 的 ResizeObserver 自行重排重渲；文字型 EPUB 尺寸由 EpubReaderView 自己处理
+  if (isVertical.value || isEpubText.value) return
+  if (resizeTimer) clearTimeout(resizeTimer)
+  // 防抖：连续拖拽窗口只重渲最后一帧；缓存签名含视口尺寸，旧位图与旧覆盖层自动失效。
+  // smart 要按新视口重算计划（双页还要重探针），比常规档位更敏感，防抖收紧到 120ms
+  const delay = reader.zoomMode === 'smart' ? SMART_RECALC_DEBOUNCE_MS : RESIZE_DEBOUNCE_MS
+  resizeTimer = setTimeout(() => {
+    resizeTimer = null
+    rerenderAfterGeometryChange()
+  }, delay)
+}
+
+/**
+ * 全屏切换后的清晰度修复（移植上游方案 §7.3）：
+ * 等两帧让合成器提交新尺寸 → 请主进程复位页面缩放（清整层缩放 + 整幅重绘）→ 强制重建合成层 →
+ * 按实测尺寸重渲。纵向 / 文字型 EPUB 各自有重排路径，这里只做缩放复位与层重建。
+ */
+watch(isFullscreen, async () => {
+  if (isEpubText.value) return
+  if (SHARPNESS_FIX.fullscreenRepaint) {
+    await doubleRaf()
+    void ipc.window.resetPageScale().catch(() => undefined)
+    if (SHARPNESS_FIX.layerRebuild) forceRepaint(pageAreaEl.value ?? rootEl.value)
+  }
+  rerenderAfterGeometryChange()
+})
 
 /** 表单控件（底栏滑块等）聚焦时仍需让给控件的按键；其余快捷键照常生效 */
 const FORM_NAV_KEYS = new Set([
@@ -1555,10 +2176,21 @@ const FORM_NAV_KEYS = new Set([
 ])
 
 function onKeydown(e: KeyboardEvent) {
-  // EPUB 由 EpubReaderView 自行处理：模板只是按格式二选一渲染子视图，本组件仍处于挂载态，
+  // 文字型 EPUB 由 EpubReaderView 自行处理：模板只是按形态二选一渲染子视图，本组件仍处于挂载态，
   // 两边都监听 window 会让同一次按键被执行两遍——F / A 这类 toggle 快捷键会互相抵消
   // （进了全屏又退出、启动选词又结束），Esc 也会先退全屏再被第二遍判成「返回文库」
-  if (isEpub.value) return
+  if (isEpubText.value) return
+  // 清晰度采样：Ctrl+Alt+Shift+D（结果写主进程日志）
+  if (e.ctrlKey && e.altKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
+    e.preventDefault()
+    sampleReaderSharpness({
+      container: pageAreaEl.value,
+      zoomMode: reader.zoomMode,
+      doublePage: reader.mode === 'double',
+      zoomScale: reader.zoomScale,
+    })
+    return
+  }
   const target = e.target as HTMLElement
   // 只让位导航键：拖过滑块后焦点留在 input 上时，A / F 等快捷键仍应生效
   const inField =
@@ -1856,7 +2488,252 @@ function onKeydown(e: KeyboardEvent) {
   --select-chevron-strong: #fff;
 }
 
+/* 缩放小字提示的定位锚：贴在下拉正下方，不参与顶栏高度 */
+.zoom-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.zoom-note {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  margin: 0;
+  padding: 5px 9px;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(24, 24, 26, 0.86);
+  backdrop-filter: blur(14px) saturate(160%);
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+.zoom-note-enter-active,
+.zoom-note-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.zoom-note-enter-from,
+.zoom-note-leave-to {
+  opacity: 0;
+  transform: translateY(-2px);
+}
+
+/* —— 打开态：居中玻璃胶囊（不遮挡画面外的任何信息，8s/30s 分级） —— */
+.load-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  pointer-events: none;
+}
+
+.load-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-width: 232px;
+  max-width: min(70vw, 420px);
+  padding: 16px 20px;
+  border-radius: 14px;
+  background: rgba(28, 28, 30, 0.62);
+  backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #fff;
+  pointer-events: auto;
+}
+
+.load-title {
+  margin: 0;
+  max-width: 100%;
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 细进度条 160×3：确定态按已渲染页数填充，不确定态扫光 */
+.load-bar {
+  position: relative;
+  width: 160px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.load-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: block;
+  width: 0;
+  border-radius: 999px;
+  background: var(--brand, #0a84ff);
+  transition: width 0.18s ease;
+}
+
+.load-bar.is-indeterminate i {
+  width: 40%;
+  animation: load-sweep 1.1s ease-in-out infinite;
+}
+
+@keyframes load-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.load-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.66);
+  text-align: center;
+}
+
+.load-actions,
+.state-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.load-actions button,
+.state-actions button {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.load-actions button:hover,
+.state-actions button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* —— 单页失败占位：只盖这一页，页面尺寸由占位自身撑开 —— */
+.page-failed {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 240px;
+  min-height: 320px;
+  padding: 20px;
+  box-sizing: border-box;
+  background: rgba(18, 18, 20, 0.92);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.page-failed-icon {
+  font-size: 22px;
+  line-height: 1;
+  opacity: 0.7;
+}
+
+/* canvas 未成功绘制时尺寸为 0：由占位把页盒撑开，避免整页塌陷 */
+.page-wrap:has(.page-failed) {
+  min-width: 240px;
+  min-height: 320px;
+}
+
+.page-failed p {
+  margin: 0;
+}
+
+.page-failed button {
+  padding: 5px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: transparent;
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.page-failed button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* —— 连续失败提示条：顶部居中玻璃条（在顶栏之下、不挡翻页热区） —— */
+.broken-banner {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(80vw, 560px);
+  padding: 8px 10px 8px 14px;
+  border-radius: 10px;
+  background: rgba(28, 28, 30, 0.78);
+  backdrop-filter: blur(18px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.broken-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.broken-banner button {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: transparent;
+  color: #fff;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.broken-banner button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.broken-close {
+  border-color: transparent !important;
+  padding: 4px 6px !important;
+}
+
+.broken-enter-active,
+.broken-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.broken-enter-from,
+.broken-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -6px);
+}
+
 .page-area {
+  position: relative;
   width: 100%;
   height: 100%;
   overflow: auto;
@@ -1884,7 +2761,77 @@ function onKeydown(e: KeyboardEvent) {
   position: relative;
 }
 
+/* 跨页无缝：仅相邻两页之间让后一页压过去 0.5px，消除各自取整累计出的亚像素缝；
+   首张不加负边距，否则单页/整组会被无端往左拽半像素（亚像素相位偏移导致发虚） */
+.page-wrap + .page-wrap {
+  margin-left: -0.5px;
+}
+
+/* 滑块拖动预览：浮在进度条上方，不参与布局也不用点击 */
+.page-preview {
+  position: fixed;
+  bottom: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.72);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+}
+
+.ai-select-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(0, 0, 0, 0.62);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  /* 不吃指针：提示条正好压在页面下缘，挡住的话用户没法框底部的气泡 */
+  pointer-events: none;
+}
+
+.ai-select-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #0a84ff;
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.28);
+}
+
+.page-preview img {
+  display: block;
+  max-width: 130px;
+  max-height: 180px;
+  border-radius: 6px;
+}
+
+.page-preview span {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
 .page-content {
+  /* 不参与 .page-area 的 flex 压缩、宽按内容固有尺寸算：
+     两页像素对齐后的 CSS 宽之和即使多出零点几像素，也不会被压扁或挤偏 */
+  flex: none;
+  width: max-content;
   margin: auto;
   display: flex;
   align-items: center;

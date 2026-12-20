@@ -1,6 +1,8 @@
-// 阅读页渲染分发器：按 PageDocument 种类分发到 PDF / 图片型（CBZ · MOBI）单页渲染实现
-// 对应设计文档《CBZ漫画格式支持设计方案》§8.2 与 specs/MOBI漫画格式支持设计方案-20261025.md §8.2
+// 阅读页渲染分发器：按 PageDocument 种类分发到 PDF / 图片型（CBZ · MOBI · 图片型 EPUB）单页渲染实现
+// 对应设计文档《CBZ漫画格式支持设计方案》§8.2、specs/MOBI漫画格式支持设计方案-20261025.md §8.2、
+// specs/20261117-第二批UI与阅读体验优化-架构设计.md §2（图片型 EPUB 复用同一条逐页管线）
 
+import type { PageSourceFormat } from '../../shared/types'
 import {
   cancelPdfRender,
   renderPageToCanvas as renderPdfPageToCanvas,
@@ -11,13 +13,12 @@ import {
   cancelImageRender,
   imagePageUrl,
   renderImagePageToCanvas,
-  type ImagePageFormat,
 } from './imagePage'
 
-/** 阅读器文档句柄：PDF 持有 pdf.js 文档；图片型（CBZ/MOBI）只需格式 + bookId 构造逐页地址 */
+/** 阅读器文档句柄：PDF 持有 pdf.js 文档；图片型（CBZ/MOBI/dir/图片型 EPUB）只需格式 + bookId 构造逐页地址 */
 export type PageDocument =
   | { kind: 'pdf'; pdf: PdfDocument }
-  | { kind: 'image'; format: ImagePageFormat; bookId: number }
+  | { kind: 'image'; format: PageSourceFormat; bookId: number }
 
 /** 将某阅读页渲染到目标 canvas（PDF 与图片型共用同一套页组/缓存/动画管线） */
 export function renderPageToCanvas(

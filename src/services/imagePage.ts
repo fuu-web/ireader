@@ -1,20 +1,35 @@
-// 图片型阅读页渲染：经 ireader://{cbz|mobi|dir}/{id}/{page} 拉取单张图片并按 pdf.js 同规格绘制到 canvas
-// 对应设计文档《CBZ漫画格式支持设计方案》§4.3 / §8.1 与 specs/MOBI漫画格式支持设计方案-20261025.md §8.1
+// 图片型阅读页渲染：经 ireader://{cbz|mobi|dir|epubpage}/{id}/{page} 拉取单张图片并按 pdf.js 同规格绘制到 canvas
+// 对应设计文档《CBZ漫画格式支持设计方案》§4.3 / §8.1、specs/MOBI漫画格式支持设计方案-20261025.md §8.1、
+// specs/20261117-第二批UI与阅读体验优化-架构设计.md §1.4.2（图片型 EPUB 走同一管线）
 
 import { t } from '../i18n'
-import type { PagedImageFormat } from '../../shared/types'  // [改动] 引 PagedImageFormat
+import type { PageSourceFormat } from '../../shared/types'
 import type { RenderPageOptions } from './pdf'
+import { safeDpr } from './canvasLimits'
+import { fitCssSize, fitRenderBox, SHARPNESS_FIX } from './renderGeometry'
 
 /**
  * 逐页图片供给的格式：主进程 ireader:// 按此 host 分流并校验书籍格式。
- * 与 shared/types 的 PagedImageFormat 同源（dir = 图片文件夹漫画：一个目录 = 一本书）。
+ * 与 shared/types 的 PageSourceFormat 同源（dir = 图片文件夹漫画：一个目录 = 一本书；
+ * epub = 图片型 EPUB 的虚拟页表，走 epubpage 子协议）。
  */
-// [改动] 别名改为 PagedImageFormat（含 dir）
-export type ImagePageFormat = PagedImageFormat
+export type ImagePageFormat = PageSourceFormat
 
-/** 单页图片地址（page 为 1 基阅读页码） */
-export function imagePageUrl(format: ImagePageFormat, bookId: number, page: number): string {
-  return `ireader://${format}/${bookId}/${page}`
+/**
+ * 页面源格式 → ireader:// host。
+ * epub 的逐页供给挂在 `epubpage` 子协议上（与文字型 EPUB 的 `epub` 原始文件直出区分开），
+ * 其余格式 host 与格式名同名。
+ */
+const PAGE_HOST_OF: Record<PageSourceFormat, string> = {
+  cbz: 'cbz',
+  mobi: 'mobi',
+  dir: 'dir',
+  epub: 'epubpage',
+}
+
+/** 单页图片地址（page 为 1 基阅读页码；图片型 EPUB 为虚拟页号） */
+export function imagePageUrl(format: PageSourceFormat, bookId: number, page: number): string {
+  return `ireader://${PAGE_HOST_OF[format]}/${bookId}/${page}`
 }
 
 interface ImagePageSize {
@@ -24,24 +39,41 @@ interface ImagePageSize {
   pixelHeight: number
 }
 
-/** 计算目标绘制尺寸（口径与 pdf.ts 一致：适宽精确等于目标宽、适高精确等于目标高、缺省为原图 CSS 1:1） */
+/**
+ * 计算目标绘制尺寸（口径与 pdf.ts 一致）：
+ * `fitBox`（contain，智能分辨）优先；其次适宽（精确等于目标宽）/ 适高（精确等于目标高）；
+ * 都不给则 CSS 尺寸 = 原图像素（1:1）。
+ */
 export function computeImagePageSize(
   naturalWidth: number,
   naturalHeight: number,
-  options: Pick<RenderPageOptions, 'targetWidth' | 'targetHeight'>,
+  options: Pick<RenderPageOptions, 'targetWidth' | 'targetHeight' | 'fitBox'>,
   dpr: number
 ): ImagePageSize {
-  let scale = 1
-  if (options.targetWidth) scale = options.targetWidth / naturalWidth
-  else if (options.targetHeight) scale = options.targetHeight / naturalHeight
-  const cssWidth = naturalWidth * scale
-  const cssHeight = naturalHeight * scale
-  return {
-    cssWidth,
-    cssHeight,
-    pixelWidth: Math.max(1, Math.round(cssWidth * dpr)),
-    pixelHeight: Math.max(1, Math.round(cssHeight * dpr)),
+  let cssWidth: number
+  let cssHeight: number
+  let pixelWidth: number
+  let pixelHeight: number
+  if (SHARPNESS_FIX.pixelAlign) {
+    const box = fitRenderBox(naturalWidth, naturalHeight, options, dpr)
+    cssWidth = box.cssWidth
+    cssHeight = box.cssHeight
+    pixelWidth = box.pixelWidth
+    pixelHeight = box.pixelHeight
+  } else {
+    const css = fitCssSize(naturalWidth, naturalHeight, options)
+    cssWidth = css.width
+    cssHeight = css.height
+    pixelWidth = Math.max(1, Math.round(cssWidth * dpr))
+    pixelHeight = Math.max(1, Math.round(cssHeight * dpr))
   }
+  // 长条页按适宽渲染时物理高度会突破 canvas 上限，这里先降到安全 dpr，不然画面是白的
+  const rasterDpr = safeDpr(cssWidth, cssHeight, dpr)
+  if (rasterDpr !== dpr) {
+    pixelWidth = Math.max(1, Math.round(cssWidth * rasterDpr))
+    pixelHeight = Math.max(1, Math.round(cssHeight * rasterDpr))
+  }
+  return { cssWidth, cssHeight, pixelWidth, pixelHeight }
 }
 
 /** 同一 canvas 上进行中的绘制登记（取消语义对照 pdf.ts：重入时旧结果不上屏） */
@@ -87,12 +119,12 @@ async function doRenderImagePage(
   const bitmap = await createImageBitmap(blob)
   try {
     if (entry.cancelled) return
-    const dpr = window.devicePixelRatio || 1
+    const rawDpr = window.devicePixelRatio || 1
     const { cssWidth, cssHeight, pixelWidth, pixelHeight } = computeImagePageSize(
       bitmap.width,
       bitmap.height,
       options,
-      dpr
+      rawDpr
     )
     const canvas = options.canvas
     canvas.width = pixelWidth

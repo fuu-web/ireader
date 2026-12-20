@@ -4,6 +4,8 @@
 // 锁定 pdfjs-dist v4.x：v6 要求 Chromium ≥ 126（URL.parse 等），Electron 30 内置 Chromium 124 不兼容
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { safeDpr } from './canvasLimits'
+import { fitCssSize, fitRenderBox, SHARPNESS_FIX } from './renderGeometry'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
@@ -94,6 +96,11 @@ export interface RenderPageOptions {
   targetWidth?: number
   /** CSS 像素高度 */
   targetHeight?: number
+  /**
+   * contain 盒（智能分辨单页用）：`scale = min(box.width / 自然宽, box.height / 自然高)`，
+   * 至少一维贴边、绝不裁切。优先级高于 targetWidth / targetHeight。
+   */
+  fitBox?: { width: number; height: number }
 }
 
 /** 同一 canvas 上进行中的渲染登记（canvas 不可并发 render，重入前必须取消旧任务） */
@@ -143,17 +150,34 @@ async function doRenderPage(
   if (entry.cancelled) return
   const baseViewport = page.getViewport({ scale: 1 })
 
-  const dpr = window.devicePixelRatio || 1
-  let scale = 1
-  if (options.targetWidth) scale = options.targetWidth / baseViewport.width
-  else if (options.targetHeight) scale = options.targetHeight / baseViewport.height
-
-  const viewport = page.getViewport({ scale: scale * dpr })
+  const rawDpr = window.devicePixelRatio || 1
+  // 像素对齐：先按目标盒定整数后备像素，再反推 CSS（保证 pixel/css/dpr ≡ 1）。
+  // 关闭开关时走旧口径（先算 CSS 再乘 dpr 取整），仅供二分定位。
+  let cssWidth: number
+  let cssHeight: number
+  let pixelWidth: number
+  if (SHARPNESS_FIX.pixelAlign) {
+    const box = fitRenderBox(baseViewport.width, baseViewport.height, options, rawDpr)
+    cssWidth = box.cssWidth
+    cssHeight = box.cssHeight
+    pixelWidth = box.pixelWidth
+  } else {
+    const css = fitCssSize(baseViewport.width, baseViewport.height, options)
+    cssWidth = css.width
+    cssHeight = css.height
+    pixelWidth = Math.max(1, Math.round(cssWidth * rawDpr))
+  }
+  // 超高页面（长边条漫 PDF）在 dpr 2 下会突破 canvas 上限并画出空白，先降到安全 dpr
+  const rasterDpr = safeDpr(cssWidth, cssHeight, rawDpr)
+  const finalPixelWidth =
+    rasterDpr === rawDpr ? pixelWidth : Math.max(1, Math.round(cssWidth * rasterDpr))
+  const viewport = page.getViewport({ scale: finalPixelWidth / baseViewport.width })
   const canvas = options.canvas
-  canvas.width = viewport.width
-  canvas.height = viewport.height
-  canvas.style.width = `${viewport.width / dpr}px`
-  canvas.style.height = `${viewport.height / dpr}px`
+  canvas.width = finalPixelWidth
+  canvas.height = Math.round(viewport.height)
+  // CSS 尺寸由整数像素除以实际栅格 dpr 得出，显示时不会被重采样
+  canvas.style.width = `${cssWidth}px`
+  canvas.style.height = `${canvas.height / rasterDpr}px`
 
   const context = canvas.getContext('2d')
   if (!context) throw new Error('Canvas 2D context unavailable')

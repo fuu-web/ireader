@@ -93,3 +93,54 @@ describe('findSpreadIndexByPage', () => {
     expect(findSpreadIndexByPage(spreads, 999)).toBe(0)
   })
 })
+
+describe('buildSpreads - forceSinglePages（智能切换用）', () => {
+  it('被强制的页独占一组，其余页仍两两并排', () => {
+    const spreads = buildSpreads(8, {
+      mode: 'double',
+      direction: 'ltr',
+      coverSinglePage: false,
+      forceSinglePages: new Set([3, 4]),
+    })
+    expect(spreads.map((s) => s.pages)).toEqual([[1, 2], [3], [4], [5, 6], [7, 8]])
+  })
+
+  it('下一页被强制时本组也不并排，避免跨页组横跨段边界', () => {
+    const spreads = buildSpreads(6, {
+      mode: 'double',
+      direction: 'ltr',
+      coverSinglePage: false,
+      forceSinglePages: new Set([6]),
+    })
+    expect(spreads.map((s) => s.pages)).toEqual([[1, 2], [3, 4], [5], [6]])
+  })
+
+  it('封面单独成页与强制单页可叠加', () => {
+    const spreads = buildSpreads(5, {
+      mode: 'double',
+      direction: 'ltr',
+      coverSinglePage: true,
+      forceSinglePages: new Set([2]),
+    })
+    expect(spreads.map((s) => s.pages)).toEqual([[1], [2], [3, 4], [5]])
+  })
+
+  it('single 模式下强制集合不影响结果', () => {
+    const spreads = buildSpreads(4, {
+      mode: 'single',
+      direction: 'ltr',
+      coverSinglePage: false,
+      forceSinglePages: new Set([2, 3]),
+    })
+    expect(spreads.map((s) => s.pages)).toEqual([[1], [2], [3], [4]])
+  })
+
+  it('不传时行为与旧版一致', () => {
+    const spreads = buildSpreads(6, { mode: 'double', direction: 'ltr', coverSinglePage: false })
+    expect(spreads.map((s) => s.pages)).toEqual([
+      [1, 2],
+      [3, 4],
+      [5, 6],
+    ])
+  })
+})

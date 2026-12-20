@@ -1,6 +1,8 @@
 // 前后端（主进程 / 渲染进程）共享的类型与常量定义
 // 对应设计文档 §6.4
 
+import { AI_PROMPT_MAX_LEN } from './aiPrompts'
+
 export type ReadingMode = 'single' | 'double'
 /**
  * 阅读方向：
@@ -10,14 +12,26 @@ export type ReadingMode = 'single' | 'double'
  */
 export type Direction = 'ltr' | 'rtl' | 'ttb'
 /**
+ * 阅读方向的决策方式：
+ * - auto  ：智能切换——按本书页型自动在「上→下」与横向之间切换，direction 字段保留但被忽略
+ * - manual：用户显式选过方向，永不被自动逻辑改写（旧记录 layout_policy 为空即按 manual 处理）
+ */
+export type LayoutPolicy = 'auto' | 'manual'
+/**
  * 纵向（ttb）双页行内页序：沿用切入纵向前的横向方向（ltr = 行内左→右）。
  * 与 Direction 分开保存：方向切为 ttb 后已丢失原横向方向，需单独记住并持久化。
  */
 export type RowOrder = 'ltr' | 'rtl'
-export type ZoomMode = 'fitWidth' | 'fitHeight' | 'original' | 'custom'
-export type SortBy = 'lastOpenedAt' | 'addedAt' | 'title'
+/**
+ * 缩放档位：
+ * - smart：智能分辨（整页完整可见，按单页/跨页整体 contain，绝不裁切）
+ * - fitWidth：适宽；fitHeight：适高；original：原始尺寸；custom：按百分比自定义
+ */
+export type ZoomMode = 'smart' | 'fitWidth' | 'fitHeight' | 'original' | 'custom'
+/** 主页排序键：只剩两个不会因「打开一本书」而变化的维度
+ *  （最近打开会让书跳位，和「返回原位」互斥，已移除） */
+export type SortBy = 'addedAt' | 'title'
 export type SortOrder = 'asc' | 'desc'
-// [新增] 'dir'：图片文件夹漫画（一个目录 = 一本书）
 export type BookFormat = 'pdf' | 'epub' | 'cbz' | 'mobi' | 'dir'
 
 /**
@@ -32,6 +46,12 @@ export function isPagedImageFormat(format: BookFormat): format is PagedImageForm
   return (PAGED_IMAGE_FORMATS as readonly string[]).includes(format)
 }
 
+/**
+ * 渲染层「页面来源格式」：逐页图片供给的四种（cbz / mobi / dir 直读条目，
+ * epub 走 ireader://epubpage/{id}/{page} 的虚拟页表子协议）。
+ */
+export type PageSourceFormat = PagedImageFormat | 'epub'
+
 export interface ReadingProgress {
   page: number // 当前页组第一页页码，从 1 起
   /** EPUB：断点续读的 CFI 定位（仅 epub 书使用） */
@@ -40,8 +60,18 @@ export interface ReadingProgress {
   percentage?: number | null
   mode: ReadingMode
   direction: Direction
+  /**
+   * 方向的决策方式：auto = 智能切换（按页型自动换轴）；manual / 缺省 = 用户显式选择。
+   * 与 direction 分开存：auto 下 direction 仍然保留，作为「横向段往哪边翻」的页序口径。
+   */
+  layoutPolicy?: LayoutPolicy
   /** 纵向双页行内页序；缺省左→右（仅 ttb 生效，横向方向忽略） */
   rowOrder?: RowOrder
+  /**
+   * 纵向模式下的页内偏移（0~1，相对当前页高度）。
+   * 长图一页占 3~6 屏，只记页码会让续读回到页首——用户丢的是「读到第几屏」。
+   */
+  scrollOffset?: number
   /** 本书是否单独指定「双页封面单独成页」；null / 缺省 = 跟随全局设置（仅双页模式生效） */
   coverSinglePage?: boolean | null
   zoom: { mode: ZoomMode; scale: number }
@@ -60,8 +90,14 @@ export interface Book {
   addedAt: number
   lastOpenedAt: number | null
   collectionId: number | null // 所属合集；null = 未分组
+  /** 独立文件直接归属的空间；合集成员跟随合集（此字段为 null） */
+  spaceId: number | null
   /** 作者（画廊格式由 info.json 提供；普通文件为 null） */
   author: string | null
+  /** ComicInfo.xml 的系列名（同系列各卷共用）；无元数据为 null */
+  series: string | null
+  /** ComicInfo.xml 的卷号（字符串：1 / 1.5 / SP）；无元数据为 null */
+  volume: string | null
   missing: boolean
   progress: ReadingProgress | null
 }
@@ -70,7 +106,41 @@ export interface Collection {
   id: number
   title: string
   createdAt: number
+  /** 所属空间；成员书的空间跟随合集 */
+  spaceId: number | null
 }
+
+/** 用户创建的空间（「全部文件」「已看完」是界面固定项，不入库）。 */
+export interface Space {
+  id: number
+  title: string
+  createdAt: number
+}
+
+/** 可分配归属的顶层项目。 */
+export interface SpaceAssignmentTarget {
+  target: 'collection' | 'book'
+  id: number
+}
+
+/** 顶层项目的空间分配；null 表示归属清空（仅在「全部文件」显示）。 */
+export interface SpaceAssignment extends SpaceAssignmentTarget {
+  spaceId: number | null
+}
+
+/** 将多个顶层项目批量分配到同一个空间。 */
+export interface SpaceBatchAssignment {
+  targets: SpaceAssignmentTarget[]
+  spaceId: number | null
+}
+
+/**
+ * 侧栏当前选中的“空间”：
+ * - null：全部文件
+ * - 'finished'：已看完（本地桥接项，按阅读进度实时派生，不落库）
+ * - number：自定义空间 id
+ */
+export type SpaceSelection = number | 'finished' | null
 
 /** 界面语言偏好；system = 跟随操作系统语言 */
 export const LOCALE_PREFERENCES = ['system', 'zh-CN', 'en', 'ja'] as const
@@ -101,6 +171,14 @@ export interface AiProviderConfig {
   protocol: AiProtocol
 }
 
+/** AI 自定义提示词覆盖项：null / 空串 = 使用默认模板（默认模板见 shared/aiPrompts.ts） */
+export interface AiPromptOverrides {
+  /** 单框翻译提示词；可用占位符 {{title}} / {{lang}} */
+  translate: string | null
+  /** 整页翻译提示词；可用占位符 {{title}} / {{lang}} */
+  page: string | null
+}
+
 /** AI 框选翻译设置（Settings.ai） */
 export interface AiSettings {
   enabled: boolean
@@ -108,11 +186,48 @@ export interface AiSettings {
   /** 当前使用配置的 id；null = 未选择 */
   activeProviderId: number | null
   providers: AiProviderConfig[]
+  /** 自定义提示词；不填则走内置默认 */
+  prompts: AiPromptOverrides
+}
+
+/** 作品名显示过滤：按括号类型剥掉「括号段」，只影响显示，不改库里的 title */
+export interface TitleFilterRules {
+  /** 方括号：[汉化组] / [C107] */
+  square: boolean
+  /** 圆括号与全角圆括号：(C107) / （上） */
+  paren: boolean
+  /** 方头括号：【出版】/【完】 */
+  lenticular: boolean
+}
+
+export const DEFAULT_TITLE_FILTER: TitleFilterRules = {
+  square: true,
+  paren: true,
+  lenticular: true,
+}
+
+/** 逐字段归一化：旧库里可能没有这条、或被改成残缺对象 */
+export function normalizeTitleFilter(raw: unknown): TitleFilterRules {
+  const src = (raw ?? {}) as Partial<Record<keyof TitleFilterRules, unknown>>
+  const pick = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback)
+  return {
+    square: pick(src.square, DEFAULT_TITLE_FILTER.square),
+    paren: pick(src.paren, DEFAULT_TITLE_FILTER.paren),
+    lenticular: pick(src.lenticular, DEFAULT_TITLE_FILTER.lenticular),
+  }
 }
 
 export interface Settings {
   defaultMode: ReadingMode
+  /**
+   * 默认横向方向。智能模式下它仍然有用：长图段走纵向，普通页段按这个方向翻。
+   * 因此「设置里的默认方向选智能」不改本字段，只改 defaultLayoutPolicy。
+   */
   defaultDirection: Direction
+  /** 新书的默认方向策略：auto = 智能切换（按内容自动换轴），manual = 用 defaultDirection */
+  defaultLayoutPolicy: LayoutPolicy
+  /** 未单独设置过缩放的书的默认缩放档（见 normalizeZoomMode，custom 不作为默认值） */
+  defaultZoomMode: ZoomMode
   theme: 'light' | 'dark' | 'system'
   preloadSpreads: number // 0-4
   coverSinglePage: boolean
@@ -127,18 +242,51 @@ export interface Settings {
   locale: LocalePreference
   /** AI 框选翻译设置 */
   ai: AiSettings
+  /** 作品名通用过滤（只影响显示层） */
+  titleFilter: TitleFilterRules
+  /**
+   * 看完自动隐藏：读到最后一页的书从文库首页收起。
+   * 只影响渲染层过滤，不动数据库；关掉立即全部回来。
+   * 搜索时不过滤（否则搜已看完的书像丢了），合集内视图也不过滤。
+   */
+  hideFinished: boolean
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   defaultMode: 'single',
   defaultDirection: 'rtl',
+  // 新书默认智能：绝大多数漫画书长图短图分明，用户不该为这个先做一次设置
+  defaultLayoutPolicy: 'auto',
+  defaultZoomMode: 'smart',
   theme: 'system',
   preloadSpreads: 2,
   coverSinglePage: true,
   epubFontSize: 100,
-  background: null,  // [新增] 默认用内置背景
+  background: null,
   locale: 'system',
-  ai: { enabled: false, targetLang: 'zh-CN', activeProviderId: null, providers: [] },
+  ai: {
+    enabled: false,
+    targetLang: 'zh-CN',
+    activeProviderId: null,
+    providers: [],
+    prompts: { translate: null, page: null },
+  },
+  titleFilter: DEFAULT_TITLE_FILTER,
+  // 默认关闭：新功能不改变既有行为，用户自己去设置里开
+  hideFinished: false,
+}
+
+/** 设置页可选的默认缩放档：只接受四档之一（custom 是「按书记忆」的历史值，不作为默认值） */
+export const DEFAULT_ZOOM_MODES = ['smart', 'fitWidth', 'fitHeight', 'original'] as const
+
+/**
+ * 缩放档脏值兜底（双进程共用）：持久化数据被手改成非法值（如 "fit"）时回退 fallback。
+ * 只接受四档之一，`custom` 不被接受——默认缩放不允许是「某个具体百分比」。
+ */
+export function normalizeZoomMode(raw: unknown, fallback: ZoomMode = 'smart'): ZoomMode {
+  return (DEFAULT_ZOOM_MODES as readonly string[]).includes(raw as string)
+    ? (raw as ZoomMode)
+    : fallback
 }
 
 export type ErrorCode =
@@ -173,12 +321,56 @@ export function fail<T = never>(code: ErrorCode, message: string): Result<T> {
 export interface LibraryImportResult {
   added: Book[]
   skipped: number
+  /** 导入途中目标空间/合集被删除：已成功入库的部分保留，其余停止写入 */
+  targetUnavailable?: true
 }
 
 /** 批量移除结果（library:removeMany 返回） */
 export interface LibraryRemoveResult {
   /** 实际被移除的书 id；库中不存在的 id 被忽略，供渲染层精确同步本地列表与计数 */
   removed: number[]
+}
+
+/** 静默监视目录（设置 → 更多 → 静默） */
+export interface SilentFolder {
+  id: number
+  /** 规范化后的真实目录路径 */
+  path: string
+  /** 归入的合集 / 空间（导入时带入，新建书自动归属） */
+  collectionId: number | null
+  spaceId: number | null
+  createdAt: number
+  lastScanAt: number | null
+  lastError: string | null
+  /** 当前由该目录管理的书籍数量 */
+  bookCount: number
+  /** 目录当前是否可访问 */
+  available: boolean
+  /** 是否正在扫描 */
+  scanning: boolean
+}
+
+/** 静默目录一次扫描的结果摘要 */
+export interface SilentSyncSummary {
+  added: number
+  moved: number
+  updated: number
+  removed: number
+  skipped: number
+}
+
+/**
+ * `reader:epubInfo` 返回：主进程对 EPUB 内部结构的判定结果。
+ * paged=true 表示「图片逐页书」，渲染层据此走 canvas 逐页管线（与 CBZ 同构）；
+ * paged=false 表示文字型 EPUB，仍由 epub.js 渲染。
+ */
+export interface EpubPageMapInfo {
+  /** true = 图片逐页书（走虚拟页表 + canvas 逐页管线） */
+  paged: boolean
+  /** 虚拟页数（paged=false 时为 0） */
+  pageCount: number
+  /** spine 文档数（诊断用） */
+  docCount: number
 }
 
 export interface ReaderOpenResult {
@@ -190,6 +382,8 @@ export interface ReaderOpenResult {
   fileUrl: string
   numPages: number
   progress: ReadingProgress | null
+  /** EPUB 且为图片逐页书：true（渲染层据此不解 pdf.js、直接走逐页管线） */
+  paged?: boolean
 }
 
 /** 窗口内容区截图矩形（CSS/DIP 像素，相对页面内容区左上角；EPUB 翻页冻结帧用） */
@@ -208,9 +402,11 @@ export interface WindowFullscreenState {
 
 export type LibraryChangedPayload =
   | { type: 'added'; bookIds: number[] }
+  | { type: 'updated'; bookIds: number[] }
   | { type: 'coverReady'; bookIds: number[] }
   | { type: 'removed'; bookIds: number[] }
   | { type: 'missing'; bookIds: number[] }
+  | { type: 'spaceChanged' }
 
 /** 阅读统计：单日合计 */
 export interface DailyReadingStat {
@@ -289,6 +485,29 @@ export interface AiTranslatePayload {
 }
 
 /** 翻译结果 */
+/** 整页批量翻译的单个文字块：包围盒为相对整页的 0~1 比例 */
+export interface AiPageBlock {
+  x: number
+  y: number
+  w: number
+  h: number
+  text: string
+  fontRatio: number
+}
+
+/** 整页批量翻译入参：图片是整页 JPEG（base64，不含 data: 前缀） */
+export interface AiPageTranslatePayload {
+  bookId: number
+  page: number
+  bookTitle: string
+  imageBase64: string
+}
+
+export interface AiPageTranslateResult {
+  /** 按「从右到左、从上到下」排好序的文字块；空数组表示整页无可译文字 */
+  blocks: AiPageBlock[]
+}
+
 export interface AiTranslateResult {
   /** 译文；空串表示图内未识别到文字 */
   text: string
@@ -408,11 +627,24 @@ export function normalizeAiSettings(raw: unknown): AiSettings {
     ? (source.targetLang as AiTargetLang)
     : DEFAULT_SETTINGS.ai.targetLang
   const activeId = Number(source.activeProviderId)
+  const promptSource = (source.prompts && typeof source.prompts === 'object'
+    ? source.prompts
+    : {}) as Partial<AiPromptOverrides>
+  // 提示词归一：非字符串 / 纯空白 → null（使用默认）；超长截断，防止脏数据撑大设置
+  const normalizePrompt = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null
+    const trimmed = value.trim()
+    return trimmed ? trimmed.slice(0, AI_PROMPT_MAX_LEN) : null
+  }
   return {
     enabled: source.enabled === true,
     targetLang,
     // 选中项已随配置删除时回退为未选择，避免请求阶段才发现配置悬空
     activeProviderId: providers.some((p) => p.id === activeId) ? activeId : null,
     providers,
+    prompts: {
+      translate: normalizePrompt(promptSource.translate),
+      page: normalizePrompt(promptSource.page),
+    },
   }
 }

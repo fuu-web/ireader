@@ -67,3 +67,33 @@ describe('normalizeAiSettings', () => {
     expect(normalizeAiSettings(withProtocol('anthropic')).providers[0].protocol).toBe('anthropic')
   })
 })
+
+describe('normalizeAiSettings 提示词覆盖', () => {
+  const base = { enabled: true, targetLang: 'zh-CN', activeProviderId: null, providers: [] }
+
+  it('旧数据没有 prompts 字段时回落为空覆盖', () => {
+    expect(normalizeAiSettings(base).prompts).toEqual({ translate: null, page: null })
+  })
+
+  it('空白提示词归一为 null', () => {
+    const out = normalizeAiSettings({ ...base, prompts: { translate: '   ', page: '\n' } })
+    expect(out.prompts).toEqual({ translate: null, page: null })
+  })
+
+  it('自定义提示词去首尾空白并保留', () => {
+    const out = normalizeAiSettings({
+      ...base,
+      prompts: { translate: '  自定义 {{title}}  ', page: 'page {{lang}}' },
+    })
+    expect(out.prompts).toEqual({ translate: '自定义 {{title}}', page: 'page {{lang}}' })
+  })
+
+  it('非字符串与超长提示词被收敛', () => {
+    const out = normalizeAiSettings({
+      ...base,
+      prompts: { translate: 123, page: 'x'.repeat(9000) },
+    })
+    expect(out.prompts.translate).toBeNull()
+    expect(out.prompts.page?.length).toBe(8000)
+  })
+})

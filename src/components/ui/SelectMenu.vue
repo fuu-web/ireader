@@ -51,9 +51,14 @@
             :key="option.value"
             role="option"
             class="select-option"
-            :class="{ 'is-selected': option.value === modelValue, 'is-active': index === activeIndex }"
+            :class="{
+              'is-selected': option.value === modelValue,
+              'is-active': index === activeIndex,
+              'is-disabled': option.disabled,
+            }"
             :aria-selected="option.value === modelValue"
-            @mouseenter="activeIndex = index"
+            :aria-disabled="option.disabled ? 'true' : undefined"
+            @mouseenter="hoverOption(index)"
             @pointerdown.prevent
             @click="commit(option)"
           >
@@ -92,8 +97,10 @@ import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { t } from '../../i18n'
 import {
   clampMenuLeft,
+  edgeActiveIndex,
   initialActiveIndex,
-  moveActiveIndex,
+  isSelectable,
+  moveActiveOption,
   resolveMenuPlacement,
   type SelectOption,
 } from '../../services/selectMenu'
@@ -275,11 +282,11 @@ function onTriggerKeydown(event: KeyboardEvent) {
       break
     case 'Home':
       consume(event)
-      setActive(0)
+      setActive(edgeActiveIndex(props.options, 'first'))
       break
     case 'End':
       consume(event)
-      setActive(props.options.length - 1)
+      setActive(edgeActiveIndex(props.options, 'last'))
       break
     case 'Enter':
     case ' ':
@@ -298,11 +305,18 @@ function onTriggerKeydown(event: KeyboardEvent) {
 }
 
 function moveActive(delta: -1 | 1) {
-  setActive(moveActiveIndex(activeIndex.value, delta, props.options.length))
+  setActive(moveActiveOption(props.options, activeIndex.value, delta))
+}
+
+/** 鼠标悬停：禁用项不接管高亮，指针停在其上时保持原高亮 */
+function hoverOption(index: number) {
+  const option = props.options[index]
+  if (option && !isSelectable(option)) return
+  activeIndex.value = index
 }
 
 function setActive(index: number) {
-  if (!props.options.length) return
+  if (!props.options.length || index < 0) return
   activeIndex.value = Math.min(Math.max(index, 0), props.options.length - 1)
   // 键盘移动时保证高亮项在弹层内可见（当前选项很少，为后续扩展兜底）
   void nextTick(() => {
@@ -316,9 +330,10 @@ function commitActive() {
   if (option) commit(option)
 }
 
-/** 提交选项：与原生 change 一致，重复选择当前项只关闭、不触发保存 */
+/** 提交选项：与原生 change 一致，重复选择当前项只关闭、不触发保存；禁用项只关闭不选中 */
 function commit(option: SelectOption<T>) {
   close(true)
+  if (!isSelectable(option)) return
   if (option.value === props.modelValue) return
   // 先更新父级绑定值（v-model），再通知 change 保存
   emit('update:modelValue', option.value)
@@ -448,6 +463,17 @@ onBeforeUnmount(removeListeners)
 .select-option.is-active {
   background: var(--brand);
   color: #fff;
+}
+
+/* 禁用项：仍可被读到（aria-disabled），但变暗且不接收高亮 / 选中 */
+.select-option.is-disabled {
+  color: var(--text-muted);
+  opacity: 0.55;
+}
+
+.select-option.is-disabled.is-active {
+  background: transparent;
+  color: var(--text-muted);
 }
 
 .select-option.is-active .select-check {

@@ -1,12 +1,21 @@
 <template>
-  <div ref="cardEl" class="book-card tilt-card" @click="$emit('open', book.id)">
-    <!-- 整卡光感层：封面放大模糊后铺满卡壳，让封面光透到卡片边框与圆角上（光感玻璃） -->
-    <!-- [新增] 整卡光感层 -->
-    <span class="card-bleed-clip" aria-hidden="true">
-      <span class="card-bleed" :style="bleedStyle" />
-    </span>
+  <div
+    ref="cardEl"
+    class="book-card tilt-card"
+    :style="coverAccentColor ? { '--cover-accent': coverAccentColor } : undefined"
+    @click="$emit('open', book.id)"
+  >
+    <!-- 封面铺满整卡：没有白色卡壳，封面自己就是卡片 -->
     <div class="cover">
-      <img v-if="book.coverUrl" :src="book.coverUrl" :alt="book.title" />
+      <!-- crossorigin 与吸色 Image 一致：两者共用同一份 HTTP 缓存，否则每张封面取两遍、解码两遍 -->
+      <img
+        v-if="book.coverUrl"
+        :src="book.coverUrl"
+        :alt="book.title"
+        crossorigin="anonymous"
+        loading="lazy"
+        decoding="async"
+      />
       <div v-else class="cover-placeholder">
         <!-- 无封面占位：折角书页轮廓（SF Symbols doc 风），比纯文字更精致 -->
         <svg
@@ -27,8 +36,14 @@
         <span>{{ t('common.noCover') }}</span>
       </div>
 
+      <!-- 深色主题封面压暗收边层：上/侧轻纱 + 底部暗角，让亮封面与暗界面融合；浅色下隐藏 -->
+      <div class="cover-scrim" aria-hidden="true" />
+
       <!-- 跟随指针的封面高光：纯装饰层，不参与命中 -->
       <div class="cover-glare" aria-hidden="true" />
+
+      <!-- ComicInfo 卷号：同系列的十几卷平铺在书架上时，只靠书名找人极慢 -->
+      <span v-if="book.volume" class="badge-volume cover-badge">卷 {{ book.volume }}</span>
 
       <span v-if="book.missing" class="badge-missing cover-badge">
         <svg
@@ -49,9 +64,7 @@
         {{ t('library.book.missingBadge') }}
       </span>
 
-      <!-- 阅读进度圆环：悬浮在封面右上角，hover 时让位给操作按钮；
-           无进度的卡片不渲染，封面高度不变，卡片尺寸保持一致。
-           进度文本并入书名提示框，此处只保留读屏语义 -->
+      <!-- 阅读进度圆环：悬浮在封面右上角，hover 时让位给操作按钮 -->
       <div
         v-if="progressPercent !== null"
         class="progress-ring"
@@ -71,14 +84,15 @@
         </svg>
         <span class="ring-text">{{ progressPercent }}<i>%</i></span>
       </div>
-    </div>
-    <!-- 书名行：hover 触发上方提示框（书名 + 阅读进度两行）；
-         .title 的 overflow:hidden 只影响自身，浮层由 CardTip 渲染到 body -->
-    <div class="card-foot">
-      <div class="card-title-row" @pointerenter="openTitleTip" @pointerleave="closeTip">
-        <div class="title">{{ book.title }}</div>
+
+      <!-- 书名：低饱和毛玻璃小卡片；鼠标移上去整块向上延伸，完整显示作品名 -->
+      <div class="tag-wrap">
+        <div class="tag" :style="tagTint ? { '--tag-bg': tagTint } : undefined">
+          <span class="tag-name">{{ displayTitle(book.title) }}</span>
+        </div>
       </div>
     </div>
+
     <div class="card-actions">
       <!-- 三个操作按钮统一为 SF Symbols 风格描边图标 + 毛玻璃圆钮 -->
       <button
@@ -166,17 +180,23 @@
     />
   </div>
 </template>
+
 <script setup lang="ts">
-// 文库书卡片：封面 / 进度环 / 缺失徽章 / 三个操作按钮；卡壳与 3D 倾斜由全局 .tilt-card 承载
-// 对应设计文档 specs/图书卡片交互与图标苹果风美化设计方案-20261021.md §5.2
-// 悬停提示框（按钮 / 书名）见 specs/图书卡片提示框苹果风美化设计方案-20261021.md §5.5
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+// 文库书卡片：封面（2:3）+ 底部磨砂玻璃书名标签 / 进度环 / 缺失徽章 / 三个操作按钮
+// 卡壳由封面自己承担（无白色底座），倾斜仍由全局 .tilt-card 承载
+// 书名标签同时是 CardTip 的锚点，提示框见 specs/图书卡片提示框苹果风美化设计方案-20261021.md §5.5
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Book } from '../../../shared/types'
 import { t } from '../../i18n'
 import { attachCardTilt, type CardTiltHandle } from '../../services/cardTilt'
 import { progressPercentOf } from '../../services/bookProgress'
+import { coverAccent, coverTint } from '../../services/coverTint'
 import type { TipAlign, TipPlacement } from '../../services/cardTip'
 import CardTip from '../ui/CardTip.vue'
+import { useDisplayTitle } from '../../services/titleFilter'
+
+// 书名统一走「作品名的通用过滤」（设置 → 软件更新 → 过滤规则）
+const displayTitle = useDisplayTitle()
 
 const props = defineProps<{ book: Book; /** 合集视图内 × 的语义变为移出合集 */ removeLabel?: string }>()
 defineEmits<{ open: [bookId: number]; remove: [bookId: number]; rename: [bookId: number]; move: [bookId: number] }>()
@@ -189,13 +209,6 @@ const removeText = computed(() => props.removeLabel ?? t('library.book.remove'))
 
 /** 进度口径与侧栏内页共用 bookProgress.progressPercentOf，避免两处漂移 */
 const progressPercent = computed(() => progressPercentOf(props.book))
-
-// [新增] 封面图作为整卡光感层背景
-const bleedStyle = computed(() => {
-  const style: Record<string, string> = {}
-  if (props.book.coverUrl) style.backgroundImage = `url("${props.book.coverUrl}")`
-  return style
-})
 
 /** 进度圆环周长（r=15.5） */
 const RING_CIRC = 2 * Math.PI * 15.5
@@ -233,110 +246,143 @@ function openActionTip(event: PointerEvent | FocusEvent, text: string, align: Ti
   openTip(el, { text, placement: 'below', align })
 }
 
-/** 书名提示：向上展开，宽度锁定为书名行宽；有进度时补第二行 */
-function openTitleTip(event: PointerEvent) {
-  if (event.pointerType === 'touch') return
-  const el = event.currentTarget as HTMLElement
-  openTip(el, {
-    text: props.book.title,
-    meta: progressPercent.value !== null ? t('library.book.progress', { percent: progressPercent.value }) : '',
-    placement: 'above',
-    align: 'center',
-    maxWidth: el.offsetWidth,
-  })
+
+// —— 封面吸色：书名玻璃的底色取自封面主色（压暗 + 中饱和），白字就总是读得清 ——
+/** 00 的底是白纱，封面色只做一层薄色相：把吸色结果的透明度压到 45% */
+function tintLayer(color: string): string {
+  const m = color.match(/rgba?\(([^)]+)\)/i)
+  if (!m) return color
+  const parts = m[1].split(',').map((s) => Number(s.trim()))
+  const [r, g, b, a = 1] = parts
+  return `rgba(${r}, ${g}, ${b}, ${(a * 0.45).toFixed(3)})`
 }
+
+const tagTint = ref<string | undefined>(undefined)
+/** 深色主题封面环境光主色（由同一份吸色结果派生，不额外解码） */
+const coverAccentColor = ref<string | undefined>(undefined)
+/**
+ * 视口驱动吸色：只有进入视口（含 400px 预读）的卡才取色。
+ * 原实现挂载即算，七百张卡 = 七百次解码 + canvas 回读同时挤占主线程，
+ * 文库首屏要等好几秒；吸色只是装饰层，没看到的卡不值得付这个成本。
+ */
+const tintInView = ref(false)
+watch(
+  [() => props.book.coverUrl, tintInView],
+  ([url, visible], _prev, onCleanup) => {
+    if (!url || !visible) return
+    let alive = true
+    onCleanup(() => {
+      alive = false
+    })
+    void coverTint(url).then((color) => {
+      if (!alive || !color) return
+      tagTint.value = tintLayer(color)
+      coverAccentColor.value = coverAccent(color) ?? undefined
+    })
+  },
+  { immediate: true }
+)
 
 // —— 3D 倾斜跟随：指针位置写 CSS 变量，减弱动效 / 触屏下 attach 返回空句柄 ——
 const cardEl = ref<HTMLElement | null>(null)
 let tilt: CardTiltHandle | null = null
+let tintObserver: IntersectionObserver | null = null
+
+/** 入场动画播完即永久关闭（.entered）：DOM 节点被移动会重播 CSS 动画，
+ *  表现为加载期整卡连标题闪一下。只认根元素自己的 card-enter，子层动画不算 */
+function onEnterAnimEnd(e: AnimationEvent): void {
+  if (e.target !== cardEl.value || e.animationName !== 'card-enter') return
+  cardEl.value?.classList.add('entered')
+  cardEl.value?.removeEventListener('animationend', onEnterAnimEnd)
+}
 
 onMounted(() => {
-  if (cardEl.value) tilt = attachCardTilt(cardEl.value)
+  if (!cardEl.value) return
+  tilt = attachCardTilt(cardEl.value)
+  cardEl.value.addEventListener('animationend', onEnterAnimEnd)
+  // 进入过一次就断开：色层算好后不再关心可见性（结果在 coverTint 缓存里，切页回来也不重算）
+  tintObserver = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return
+      tintObserver?.disconnect()
+      tintObserver = null
+      tintInView.value = true
+    },
+    { rootMargin: '400px' }
+  )
+  tintObserver.observe(cardEl.value)
 })
 
 onBeforeUnmount(() => {
+  cardEl.value?.removeEventListener('animationend', onEnterAnimEnd)
+  tintObserver?.disconnect()
+  tintObserver = null
   tilt?.detach()
   tilt = null
 })
 </script>
 
 <style scoped>
-/* 卡壳（背景 / 边框 / 圆角 / 阴影 / 倾斜）由全局 .tilt-card 提供，此处只留内容布局 */
+/* 卡壳让位给封面：透明、无边框、无内边距，阴影只挂在封面上 */
 .book-card {
-  /* 整张卡是一块玻璃：封面色层 + 白色玻璃纱都铺满整卡（含 4px 边框与底部底座），
-     边框与底座因此是同一材质的上下两段，颜色从上到下连续；底座不再单独上色。
-     注意：不能写 overflow: hidden——会触发 Chromium 网格行高 bug（首页书卡堆叠） */
   position: relative;
-  isolation: isolate;
-  padding: 4px;
+  /* 宽高比放在卡片本体上：网格行高按 item 的比例算，比让子元素撑高稳 */
+  aspect-ratio: 2 / 3;
+  /* 不用 content-visibility：它会把屏外卡片的内容整体锁住，锁里的 loading="lazy"
+     封面不再提前预取（实测预取距离从 ~1250px 缩到 ~600px），滚动到眼前才开始
+     走 ireader:// 协议取图+解码，表现为「滑动时封面空白、字慢半拍才出来」。
+     改为挂载时一次渲染全部内容，滚动期靠 lazy 预取 + 无合成层/无毛玻璃保流畅 */
+  padding: 0;
+  gap: 0;
   background: transparent;
-  border-color: rgba(255, 255, 255, 0.55);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.5),
-    0 1px 2px rgba(28, 28, 26, 0.06);
-}
-
-/* 玻璃层裁剪容器：绝对定位、不参与网格尺寸计算，只负责按卡片圆角裁剪 */
-.card-bleed-clip {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  overflow: hidden;
+  border: 0;
+  box-shadow: none;
   border-radius: var(--card-radius);
-  pointer-events: none;
 }
 
-/* 封面色层：放大模糊铺满整卡，为整块玻璃提供颜色 */
-.card-bleed {
-  position: absolute;
-  inset: -8%;
-  background-position: center;
-  background-size: cover;
-  filter: blur(34px) saturate(175%);
-  opacity: 0.55;
-  transform: scale(1.12);
-}
-
-/* 玻璃纱：盖在色层上、内容下；边框与底座共用同一层 → 颜色完全一致 */
-.card-bleed-clip::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: rgba(255, 255, 255, 0.62);
-}
-
-:global(:root[data-theme='dark']) .book-card {
-  border-color: rgba(255, 255, 255, 0.14);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 1px 2px rgba(0, 0, 0, 0.4);
-}
-
-:global(:root[data-theme='dark']) .card-bleed {
-  opacity: 0.45;
-}
-
-:global(:root[data-theme='dark']) .card-bleed-clip::after {
-  background: rgba(28, 28, 30, 0.62);
+/* 卡片本体透明，全局 .tilt-card 的 hover 阴影会画出一个矩形，这里关掉，只留封面自己的阴影 */
+.book-card.tilt-card:is(:hover, .scroll-hold) {
+  box-shadow: none;
 }
 
 .cover {
   position: relative;
-  aspect-ratio: 3 / 4;
-  background: var(--placeholder);
-  /* 只圆上面两角：下缘与玻璃底座齐平相接，避免圆角处露出卡片底色形成一道断带 */
-  border-radius: var(--card-cover-radius) var(--card-cover-radius) 0 0;
+  height: 100%;
+  /* 尺寸容器：书名胶囊的 cqh（容器高百分比）与 @container 查询都以封面为准。
+     封面高度由卡片 aspect-ratio 决定，size 约束不会改变它自身的高度 */
+  container: cover / size;
+  border-radius: var(--card-radius);
   overflow: hidden;
-  /* 封面细描边；底边不描线、不投影——任何下缘阴影都会在接缝处压出一条暗线 */
-  border: 1px solid var(--border);
-  border-bottom: none;
-  box-shadow: none;
+  background: var(--placeholder);
+  box-shadow:
+    0 9px 24px rgba(28, 28, 26, 0.18),
+    0 2px 5px rgba(28, 28, 26, 0.1);
+  transition: box-shadow 0.25s ease;
+}
+
+.book-card:is(:hover, .scroll-hold) .cover {
+  box-shadow:
+    0 20px 44px rgba(28, 28, 26, 0.26),
+    0 4px 10px rgba(28, 28, 26, 0.12);
+}
+
+:root[data-theme='dark'] .cover {
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.5),
+    0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+:root[data-theme='dark'] .book-card:is(:hover, .scroll-hold) .cover {
+  box-shadow:
+    0 16px 38px rgba(0, 0, 0, 0.62),
+    0 3px 8px rgba(0, 0, 0, 0.4);
 }
 
 .cover img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
 }
 
 .cover-placeholder {
@@ -357,8 +403,26 @@ onBeforeUnmount(() => {
 
 .badge-missing {
   position: absolute;
-  top: 6px;
-  left: 6px;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+}
+
+/* 卷号徽标：右上角，与左上角的缺失徽标错开 */
+.badge-volume {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.6;
+  color: #fff;
+  /* 纯色半透明底：徽标只有几十像素，blur 带来的质感差异肉眼不可辨，
+     但每个 backdrop-filter 都是一个独立的背景模糊面，几百张卡时是纯粹的浪费 */
+  background: rgba(0, 0, 0, 0.55);
 }
 
 /* 警告图标取 iOS 深色系统黄，红色语义不再占用整块底色 */
@@ -366,46 +430,124 @@ onBeforeUnmount(() => {
   color: #ffd60a;
 }
 
-/* 书名底座：本身完全透明——它只是同一块玻璃的下半段（玻璃层由卡壳的 .card-bleed-clip 提供），
-   所以边框与底座颜色天然一致，不会出现"另一块颜色" */
-.card-foot {
-  position: relative;
-  isolation: isolate;
-  /* 吃掉卡片内边距；上移 1px 与封面重叠，消除亚像素缝隙 */
-  margin: -1px -4px -4px;
-  /* 底部收窄：原 11px 四周内边距让书名条显得过厚，压到 7/10/8 */
-  padding: 7px 10px 8px;
-  overflow: hidden;
-  border-radius: 0 0 var(--card-radius) var(--card-radius);
-  background: transparent;
+/* —— 书名：00 那颗拟态玻璃小胶囊（999 药丸、宽度随字、悬停长开）——
+   三层照 00 的做法：① 白 30% 纱 + blur 吸背后画面 ② 封面色只留一层薄色相
+   ③ 1px 白边 + 顶部内高光。宽度不再满宽，而是收紧到书名本身。 */
+.tag-wrap {
+  position: absolute;
+  z-index: 5;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
 }
 
-.title {
-  position: relative;
-  z-index: 1;
-  /* 书名排版：字号收一档、行高收紧，底部不再抢封面的视觉重量 */
-  font-size: 12.5px;
+.tag {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  /* 关键：收紧到内容宽度，长书名靠 max-width 兜住 */
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 10px;
+  /* 收起态是正胶囊：14px 正好是收起高（5+5+2+15.525 ≈ 27.5）的一半，等价于 999px。
+     不写 999px 是因为它到 20px 的过渡要等半径降到 h/2 以下才动（97.8% 的时间不动，
+     最后 6ms 猛跳），展开会看到「长完了突然收角」 */
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  /* 收起态不开背景模糊：blur 只在悬停展开那一下开（见 .tag-wrap:hover .tag）。
+     静止可读性由白纱 + 吸色层 + 文字投影承担，白纱比原先略厚一档补上没有 blur 的对比度 */
+  background-color: rgba(255, 255, 255, 0.36);
+  /* 上层：00 的白纱高光；下层：封面底部那条带的色相（α 已由 JS 压到 45%） */
+  background-image:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.02) 62%),
+    linear-gradient(var(--tag-bg, transparent), var(--tag-bg, transparent));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 4px 14px rgba(0, 0, 0, 0.14);
+  max-height: 2.7em;
+  overflow: hidden;
+  /* 只允许「高度 / 圆角 / 底色 / 模糊」参与过渡：任何 transform / scale / 位移都会产生形变感。
+     圆角必须一起过渡，否则展开那一瞬会从胶囊直接跳成圆角矩形 */
+  transition:
+    max-height 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    border-radius 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    background-color 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    -webkit-backdrop-filter 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    backdrop-filter 0.24s cubic-bezier(0.22, 0.8, 0.24, 1);
+  /* 收起方向延时 200ms：指针离开后先等 200ms 再收缩，220ms 内重返即取消收起 */
+  transition-delay: 200ms;
+}
+
+/* 悬停长开：只在封面下半部向上生长。
+   向上空间上限 = 封面高 40% - 底距 8px，保证胶囊顶边 y ≥ 0.6H（封面顶部 60% 不被遮挡）。
+   圆角必须从 999px 收到 20px：999px 在四行高度下会被压成半径 ≈42px 的半圆，
+   首行与末行左右各被圆弧吃掉约 10px，字就缺角了。20px + 10px 内边距余量 3px，四角都不切。
+   底色与收起态完全一致（不改 background-color / background-image），只把模糊提到 18px */
+.tag-wrap:hover .tag,
+.scroll-hold .tag-wrap .tag {
+  max-height: calc(40cqh - 8px);
+  align-items: flex-start;
+  border-radius: 20px;
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  /* 展开方向零延时：重返即立刻长开 */
+  transition-delay: 0ms;
+}
+
+.tag-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1.35;
-  letter-spacing: 0.1px;
+  letter-spacing: 0.01em;
+  color: #fff;
+  text-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.32),
+    0 0 10px rgba(0, 0, 0, 0.2);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 字号与行高随展开一起过渡（与胶囊同一时序），避免「框已长大、字还没跟上」的错拍 */
+  transition:
+    font-size 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    line-height 0.24s cubic-bezier(0.22, 0.8, 0.24, 1);
+  transition-delay: 200ms;
+}
+
+/* 展开态文字：提一档字号、放开行高、最多 4 行（窄卡 3 行），末尾自动省略号 */
+.tag-wrap:hover .tag-name,
+.scroll-hold .tag-wrap .tag-name {
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  transition-delay: 0ms;
+}
+
+@container cover (max-width: 159px) {
+  .tag-wrap:hover .tag-name,
+  .scroll-hold .tag-wrap .tag-name {
+    -webkit-line-clamp: 3;
+  }
 }
 
 /* —— 阅读进度圆环（封面右上角悬浮）—— */
 .progress-ring {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
   box-sizing: border-box;
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  /* 毛玻璃圆底：深色封面上也能看清环与数字 */
-  background: rgba(0, 0, 0, 0.35);
-  -webkit-backdrop-filter: blur(10px) saturate(180%);
-  backdrop-filter: blur(10px) saturate(180%);
+  /* 纯色底替代毛玻璃：36px 的圆环上 blur 不可辨，却要为每张卡多付一个背景模糊面 */
+  background: rgba(0, 0, 0, 0.46);
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
   display: flex;
@@ -452,16 +594,16 @@ onBeforeUnmount(() => {
 }
 
 /* hover 时圆环让位给右上角的操作按钮 */
-.book-card:hover .progress-ring {
+.book-card:is(:hover, .scroll-hold) .progress-ring {
   opacity: 0;
 }
 
-/* —— 操作按钮组：封面右上角内缩 6px（与进度环边距接近），毛玻璃圆钮逐个错峰淡入 —— */
+/* —— 操作按钮组：封面右上角内缩 8px，毛玻璃圆钮逐个错峰淡入 —— */
 .card-actions {
   position: absolute;
-  /* 11 = 卡片 border 1 + padding 4 + 内缩 6px，避免圆钮压在封面圆角边缘上 */
-  top: 11px;
-  right: 11px;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
   display: flex;
   gap: 6px;
 }
@@ -474,9 +616,8 @@ onBeforeUnmount(() => {
   padding: 0;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  background-color: rgba(0, 0, 0, 0.38);
-  -webkit-backdrop-filter: blur(12px) saturate(180%);
-  backdrop-filter: blur(12px) saturate(180%);
+  /* 纯色底替代毛玻璃：按钮 opacity:0 时模糊面照样参与合成，等于为看不见的东西付全价 */
+  background-color: rgba(0, 0, 0, 0.55);
   color: #fff;
   display: flex;
   align-items: center;
@@ -500,7 +641,7 @@ onBeforeUnmount(() => {
 }
 
 /* hover 或键盘聚焦到按钮时显示（display 常驻才能保留焦点可达性） */
-.book-card:hover .action-btn,
+.book-card:is(:hover, .scroll-hold) .action-btn,
 .book-card:focus-within .action-btn {
   opacity: 1;
   transform: none;
@@ -521,5 +662,65 @@ onBeforeUnmount(() => {
 
 .action-btn:active:not(:disabled) {
   transform: scale(0.94);
+}
+
+/* 深色：封面书名胶囊改为深色玻璃，白字仍靠高光/投影保持可读，不再出现白胶囊刺眼 */
+:root[data-theme='dark'] .tag {
+  border-color: rgba(255, 255, 255, 0.16);
+  background-color: rgba(15, 16, 20, 0.68);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+
+/* 深色主题：封面即卡片——压暗亮部、底部暗角融入黑底、外圈一圈取自主色的彩色光晕（五彩斑斓的黑） */
+.cover-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  background:
+    linear-gradient(180deg, rgba(8, 9, 12, 0.06) 0%, rgba(8, 9, 12, 0) 36%, rgba(8, 9, 12, 0.34) 78%, rgba(8, 9, 12, 0.62) 100%),
+    linear-gradient(90deg, rgba(8, 9, 12, 0.2), rgba(8, 9, 12, 0) 16%, rgba(8, 9, 12, 0) 84%, rgba(8, 9, 12, 0.2));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+:root[data-theme='dark'] .book-card {
+  --cover-accent: rgba(122, 142, 196, 0.38);
+}
+
+:root[data-theme='dark'] .cover-scrim {
+  opacity: 1;
+}
+
+:root[data-theme='dark'] .cover img {
+  filter: brightness(0.86) saturate(0.96);
+  transition: filter 0.28s ease;
+}
+
+:root[data-theme='dark'] .book-card:is(:hover, .scroll-hold) .cover img {
+  filter: brightness(1.02) saturate(1.04);
+}
+
+:root[data-theme='dark'] .cover-glare {
+  z-index: 2;
+}
+
+:root[data-theme='dark'] .cover {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 26px -10px var(--cover-accent),
+    0 10px 24px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme='dark'] .book-card:is(:hover, .scroll-hold) .cover {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--cover-accent) 58%, transparent),
+    0 18px 42px -12px var(--cover-accent),
+    0 16px 38px rgba(0, 0, 0, 0.58);
 }
 </style>

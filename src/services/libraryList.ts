@@ -27,11 +27,12 @@ interface SortableItem {
   title: string
   /** 添加时间（书 = addedAt，合集 = createdAt） */
   addedAt: number
-  /** 最近阅读时间；从未阅读为 null */
-  lastOpenedAt: number | null
 }
 
-/** 三元比较：书名（当前语言 collation）/ 添加时间 / 最近阅读；dir 为 1 升序、-1 降序 */
+/**
+ * 两个排序键都只看「不会因打开书而变化」的字段（书名 / 添加时间），
+ * 所以方向怎么翻都不影响返回定位：翻面是你主动点的，翻完就固定，打开一本书不会动它。
+ */
 function compareItems(
   a: SortableItem,
   b: SortableItem,
@@ -40,8 +41,7 @@ function compareItems(
   locale: AppLocale
 ): number {
   if (sortBy === 'title') return compareTitles(a.title, b.title, locale) * dir
-  if (sortBy === 'addedAt') return (a.addedAt - b.addedAt) * dir
-  return ((a.lastOpenedAt ?? 0) - (b.lastOpenedAt ?? 0)) * dir
+  return (a.addedAt - b.addedAt) * dir
 }
 
 /**
@@ -62,39 +62,50 @@ export function sortBooks(
 }
 
 /**
- * 合集排序（不修改入参，返回新数组）。
- * 合集自身无阅读时间：以集内书 lastOpenedAt 最大值作「最近阅读」键，空合集 / 从未阅读记 0。
+ * 合集排序（不修改入参，返回新数组）。合集自身的添加时间取 createdAt。
  * @param collections 待排序合集
- * @param allBooks 全量图书（用于派生集内最近阅读时间）
  * @param sortBy 排序键
  * @param order 升 / 降序
  * @param locale 书名排序所用语言，缺省中文保持既有行为
  */
 export function sortCollections(
   collections: readonly Collection[],
-  allBooks: readonly Book[],
   sortBy: SortBy,
   order: SortOrder,
   locale: AppLocale = 'zh-CN'
 ): Collection[] {
   const dir = order === 'asc' ? 1 : -1
-  // 单遍聚合：合集 id → 集内最新阅读时间，避免排序比较器里反复扫描全量书
-  const lastRead = new Map<number, number>()
-  for (const book of allBooks) {
-    if (book.collectionId == null || book.lastOpenedAt == null) continue
-    if (book.lastOpenedAt > (lastRead.get(book.collectionId) ?? 0)) {
-      lastRead.set(book.collectionId, book.lastOpenedAt)
-    }
-  }
   return [...collections].sort((a, b) =>
     compareItems(
-      { title: a.title, addedAt: a.createdAt, lastOpenedAt: lastRead.get(a.id) ?? null },
-      { title: b.title, addedAt: b.createdAt, lastOpenedAt: lastRead.get(b.id) ?? null },
+      { title: a.title, addedAt: a.createdAt },
+      { title: b.title, addedAt: b.createdAt },
       sortBy,
       dir,
       locale
     )
   )
+}
+
+/**
+ * 按空间筛选文库（本地书库移植上游空间规则）：
+ * 合集只保留归属于该空间的；书只保留「该空间的独立文件」和「所属合集已在该空间」的成员。
+ * 合集成员的空间永远跟随合集，不读书自己的 spaceId。
+ * @param spaceId null = 全部文件（不筛选）；'finished' 由 LibraryView 单独派生，不走这里
+ */
+export function filterLibraryBySpace(
+  books: readonly Book[],
+  collections: readonly Collection[],
+  spaceId: number | null
+): { books: Book[]; collections: Collection[] } {
+  if (spaceId === null) return { books: [...books], collections: [...collections] }
+  const visibleCollections = collections.filter((collection) => collection.spaceId === spaceId)
+  const ids = new Set(visibleCollections.map((collection) => collection.id))
+  return {
+    books: books.filter((book) =>
+      book.collectionId === null ? book.spaceId === spaceId : ids.has(book.collectionId)
+    ),
+    collections: visibleCollections,
+  }
 }
 
 /**

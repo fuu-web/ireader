@@ -14,13 +14,6 @@
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F0C929?style=flat-square)](./LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-grey?style=flat-square)
-
-![文库主页](pics/主页.webp)
-
-*文库主页 —— 导入、搜索、排序与合集，一屏尽收*
-
-</div>
-
 ---
 
 ## 🚀 v2.2.0 更新内容（相对 v2.1.0）
@@ -78,32 +71,6 @@
 - 🗂️ **合集管理** — 按系列收纳漫画，一本书同一时刻只属于一个合集；集内可直接导入，从主页模糊搜索 + 全选添加
 - 📊 **阅读统计** — 总时长、今日阅读、连续天数一览，近 7 / 30 天柱状图与书籍排行；时长自动累计，排行支持今日 / 总计切换
 - ⚡ **流畅渲染** — 离屏 canvas 渲染 + LRU 位图缓存，缓存命中毫秒级上屏；滑块跨页拖动零渲染开销，后台预取前后页组
-
-## 🖼 界面预览
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="pics/阅读界面（带设置）.webp" alt="沉浸阅读器" /><br/>
-      <sub><b>阅读器 · 工具栏</b> —— 顶栏切换双页 / 阅读方向 / 缩放与全屏，底栏滑块即拖即翻</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="pics/阅读界面2（设置隐藏）.webp" alt="沉浸模式" /><br/>
-      <sub><b>沉浸模式</b> —— 工具栏自动隐藏，纯黑视口贴满屏幕，只剩漫画本身</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="pics/合集.webp" alt="合集视图" /><br/>
-      <sub><b>合集视图</b> —— 立体书「继续阅读」侧栏，在集内书单中切换焦点、点击封面即续读</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="pics/设置.webp" alt="设置" /><br/>
-      <sub><b>设置</b> —— 界面语言、阅读偏好与外观，主题支持浅色 / 深色 / 跟随系统</sub>
-    </td>
-  </tr>
-</table>
-
 ## 📥 下载安装
 
 前往 [**Releases**](../../releases) 页面下载对应平台的安装包：

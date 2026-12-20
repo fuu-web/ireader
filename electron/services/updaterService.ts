@@ -16,7 +16,7 @@ import type { UpdateCheckResult, UpdateProgress, UpdateStatus } from '../../shar
 const nodeRequire = createRequire(import.meta.url)
 const { autoUpdater } = nodeRequire('electron-updater') as { autoUpdater: AppUpdater }
 
-const RELEASES_BASE = 'https://github.com/hi-done/ireader/releases'
+const RELEASES_BASE = 'https://github.com/fuu-web/ireader/releases'
 
 // 当前平台是否支持「下载并自动安装」：
 // macOS 构建未签名，Squirrel.Mac 自动更新通道强制要求代码签名，只能检查后跳转浏览器手动下载

@@ -6,22 +6,8 @@
     </header>
 
     <div class="groups">
-      <section class="group">
-        <h2 class="group-title">{{ t('settings.group.general') }}</h2>
-        <div class="group-card">
-          <div class="row">
-            <span class="row-label">{{ t('settings.language.label') }}</span>
-            <SelectMenu
-              v-model="form.locale"
-              :options="LOCALE_OPTIONS"
-              :label="t('settings.language.label')"
-              @change="save"
-            />
-          </div>
-        </div>
-      </section>
-
-      <section class="group">
+      <!-- 1 阅读偏好：常用项前置（默认阅读模式 / 方向 / 缩放 / 预加载 / 封面单页），首屏 5 行可见 -->
+      <section id="settings-reading" class="group">
         <h2 class="group-title">{{ t('settings.group.reading') }}</h2>
         <div class="group-card">
           <div class="row">
@@ -36,9 +22,19 @@
           <div class="row">
             <span class="row-label">{{ t('settings.direction.label') }}</span>
             <SelectMenu
-              v-model="form.defaultDirection"
+              v-model="directionChoice"
               :options="DIRECTION_OPTIONS"
               :label="t('settings.direction.label')"
+              @change="save"
+            />
+          </div>
+          <!-- 默认缩放：只接受四档（不含 custom），未单独设置过缩放的书记住此值 -->
+          <div class="row" :title="t('settings.zoom.hint')">
+            <span class="row-label">{{ t('settings.zoom.label') }}</span>
+            <SelectMenu
+              v-model="form.defaultZoomMode"
+              :options="ZOOM_OPTIONS"
+              :label="t('settings.zoom.label')"
               @change="save"
             />
           </div>
@@ -46,15 +42,21 @@
             <span class="row-label">{{ t('settings.preload.label') }}</span>
             <input v-model.number="form.preloadSpreads" type="number" min="0" max="4" @change="save" />
           </label>
-          <label class="row">
+          <label class="row is-text">
             <span class="row-label">{{ t('settings.coverSingle.label') }}</span>
             <input v-model="form.coverSinglePage" type="checkbox" @change="save" />
+          </label>
+          <!-- 看完自动隐藏：纯渲染层过滤，切换后立刻生效，不需要重新导入 -->
+          <label class="row is-text">
+            <span class="row-label">{{ t('settings.hideFinished.label') }}</span>
+            <input v-model="form.hideFinished" type="checkbox" @change="save" />
           </label>
         </div>
       </section>
 
-      <section class="group">
-        <h2 class="group-title">{{ t('settings.group.appearance') }}</h2>
+      <!-- 2 外观与语言：语言（低频）并入外观，消灭「通用」单条分组 -->
+      <section id="settings-appearance" class="group">
+        <h2 class="group-title">{{ t('settings.group.appearanceLanguage') }}</h2>
         <div class="group-card">
           <div class="row">
             <span class="row-label">{{ t('settings.theme.label') }}</span>
@@ -62,6 +64,15 @@
               v-model="form.theme"
               :options="THEME_OPTIONS"
               :label="t('settings.theme.label')"
+              @change="save"
+            />
+          </div>
+          <div class="row">
+            <span class="row-label">{{ t('settings.language.label') }}</span>
+            <SelectMenu
+              v-model="form.locale"
+              :options="LOCALE_OPTIONS"
+              :label="t('settings.language.label')"
               @change="save"
             />
           </div>
@@ -87,8 +98,9 @@
         </div>
       </section>
 
-      <section class="group">
-        <h2 class="group-title">{{ t('settings.group.data') }}</h2>
+      <!-- 3 数据与工具：三个「跳页入口」同类聚合，弱化为导航而非设置项 -->
+      <section id="settings-data" class="group">
+        <h2 class="group-title">{{ t('settings.group.dataTools') }}</h2>
         <div class="group-card">
           <button class="row row-link" @click="router.push('/stats')">
             <span class="row-label">{{ t('settings.data.stats') }}</span>
@@ -143,73 +155,77 @@
         </div>
       </section>
 
-      <section class="group">
+      <!-- 更多：低频但比「关于」常用一点，放关于前面 -->
+      <section id="settings-more" class="group">
+        <h2 class="group-title">{{ t('settings.group.more') }}</h2>
+        <div class="group-card">
+          <button class="row row-link" @click="router.push('/silent')">
+            <span class="row-label">{{ t('settings.silent.entry') }}</span>
+            <span class="row-value">
+              {{ t('settings.silent.entryHint') }}
+              <svg class="chevron" width="7" height="12" viewBox="0 0 7 12" aria-hidden="true">
+                <path
+                  d="M1 1 L6 6 L1 11"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 4 关于：最低频放最后；更新行保留现有 5 种状态 -->
+      <section id="settings-about" class="group">
         <h2 class="group-title">{{ t('settings.group.about') }}</h2>
         <div class="group-card">
-          <div class="row">
-            <span class="row-label">{{ t('settings.about.version') }}</span>
-            <span class="row-value">IReader v{{ currentVersion }}</span>
-          </div>
-          <!-- 单行态（仅按钮）标签与按钮垂直居中；出现说明 / 进度等附属行后由样式回退为顶部对齐 -->
-          <div class="row update-row" :class="{ 'update-single': singleLine }">
-            <span class="row-label">{{ t('settings.update.label') }}</span>
-            <div class="update-body">
-              <!-- 更新说明：清洗后的纯文本，可折叠，限高内滚动 -->
-              <p v-if="notesVisible" class="update-notes">{{ notesText }}</p>
-
-              <!-- 下载进度：细进度条 + 数字行 -->
-              <div v-if="state === 'downloading'" class="update-progress">
-                <div class="progress-track">
-                  <div class="progress-fill" :style="{ width: `${progressPercent}%` }"></div>
-                </div>
-                <span class="progress-text">{{ progressText }}</span>
-              </div>
-              <span v-else-if="state === 'checking'" class="update-text">{{ t('settings.update.checking') }}</span>
-              <span v-else-if="state === 'notAvailable'" class="update-text">{{ t('settings.update.upToDate') }}</span>
-              <span v-else-if="state === 'available'" class="update-text">
-                {{ t('settings.update.available', { version: newVersion ?? '' }) }}
-              </span>
-              <span v-else-if="state === 'ready'" class="update-text">
-                {{ t('settings.update.ready', { version: newVersion ?? '' }) }}
-              </span>
-              <span v-else-if="errorMsg" class="update-text update-error">{{ errorMsg }}</span>
-
-              <div class="update-actions">
-                <button v-if="notesText && state === 'available'" class="ghost" @click="showNotes = !showNotes">
-                  {{ showNotes ? t('settings.update.hideNotes') : t('settings.update.showNotes') }}
-                </button>
-                <button v-if="state === 'downloading'" disabled>{{ t('settings.update.downloading') }}</button>
-                <button v-else-if="state === 'checking'" disabled>{{ t('settings.update.checkingButton') }}</button>
-                <button v-else-if="state === 'ready'" class="primary" @click="install">
-                  {{ t('settings.update.restart') }}
-                </button>
-                <button v-else-if="state === 'available'" class="primary" @click="downloadOrOpen">
-                  {{ autoSupported ? t('settings.update.download') : t('settings.update.gotoDownload') }}
-                </button>
-                <button v-else-if="errorMsg" @click="retry">{{ t('common.retry') }}</button>
-                <button v-else @click="check">{{ t('settings.update.check') }}</button>
-              </div>
-            </div>
-          </div>
+          <!-- 当前版本 + 软件更新直接外露：版本号在前、检查更新紧随其后 -->
+          <UpdatePanel />
+          <!-- 入口改成二级页：过滤规则在那一页 -->
+          <button class="row row-link" @click="router.push('/title-filter')">
+            <span class="row-label">{{ t('settings.more.label') }}</span>
+            <span class="row-value">
+              {{ t('settings.titleFilter.entryHint') }}
+              <svg class="chevron" width="7" height="12" viewBox="0 0 7 12" aria-hidden="true">
+                <path
+                  d="M1 1 L6 6 L1 11"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+          </button>
         </div>
       </section>
     </div>
   </div>
 </template>
+
 <script setup lang="ts">
-// 设置页：阅读偏好、外观、数据入口与关于（版本 + 应用内更新）
-// 视觉优化对应设计文档《设置与统计页视觉优化设计方案》§5.1；更新功能对应《软件更新功能设计方案》§8；
+// 设置页：阅读偏好 → 外观与语言 → 数据与工具 → 关于（常用前置、单列居中 720px）
+// 重排对应 specs/20261117-第二批UI与阅读体验优化-PRD.md §R3；更新功能对应《软件更新功能设计方案》§8；
 // 下拉菜单对应《设置页与文库下拉菜单苹果风格美化设计方案》§5.2
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useSettingsStore } from '../stores/settings'
-import { IpcError, ipc } from '../services/ipc'
-import { cleanReleaseNotes, formatBytes, formatSpeed } from '../services/updateFormat'
+import { ipc } from '../services/ipc'
 import { t } from '../i18n'
-import { localizeError } from '../i18n/errors'
 import type { SelectOption } from '../services/selectMenu'
 import SelectMenu from '../components/ui/SelectMenu.vue'
-import type { Direction, LocalePreference, ReadingMode, UpdateProgress } from '../../shared/types'
+import UpdatePanel from '../components/settings/UpdatePanel.vue'
+import {
+  normalizeZoomMode,
+  type Direction,
+  type LocalePreference,
+  type ReadingMode,
+  type ZoomMode,
+} from '../../shared/types'
 
 const router = useRouter()
 const settingsStore = useSettingsStore()
@@ -228,10 +244,38 @@ const MODE_OPTIONS = computed<SelectOption<ReadingMode>[]>(() => [
   { value: 'single', label: t('settings.mode.single') },
   { value: 'double', label: t('settings.mode.double') },
 ])
-const DIRECTION_OPTIONS = computed<SelectOption<Direction>[]>(() => [
+/**
+ * 默认方向四档：智能 + 三个具体方向。
+ * 用户视角是一档选择，底层是两个字段——选「智能」只改 defaultLayoutPolicy，
+ * defaultDirection 保留不动，它继续决定智能模式下普通页段往哪边翻。
+ */
+type DirectionChoice = Direction | 'auto'
+
+const DIRECTION_OPTIONS = computed<SelectOption<DirectionChoice>[]>(() => [
+  { value: 'auto', label: t('settings.direction.auto') },
   { value: 'ltr', label: t('settings.direction.ltr') },
   { value: 'rtl', label: t('settings.direction.rtl') },
   { value: 'ttb', label: t('settings.direction.ttb') },
+])
+
+/** 下拉的读写口径：一个值映射到 (defaultLayoutPolicy, defaultDirection) 两个字段 */
+const directionChoice = computed<DirectionChoice>({
+  get: () => (form.defaultLayoutPolicy === 'auto' ? 'auto' : form.defaultDirection),
+  set: (value) => {
+    if (value === 'auto') {
+      form.defaultLayoutPolicy = 'auto'
+      return
+    }
+    form.defaultLayoutPolicy = 'manual'
+    form.defaultDirection = value
+  },
+})
+/** 默认缩放四档：不含 custom——自定义值是「按书记忆」的历史结果，不能作为新书默认 */
+const ZOOM_OPTIONS = computed<SelectOption<ZoomMode>[]>(() => [
+  { value: 'smart', label: t('reader.smartFit') },
+  { value: 'fitWidth', label: t('reader.fitWidth') },
+  { value: 'fitHeight', label: t('reader.fitHeight') },
+  { value: 'original', label: t('reader.original') },
 ])
 const THEME_OPTIONS = computed<SelectOption<'system' | 'light' | 'dark'>[]>(() => [
   { value: 'system', label: t('settings.theme.system') },
@@ -242,16 +286,8 @@ const THEME_OPTIONS = computed<SelectOption<'system' | 'light' | 'dark'>[]>(() =
 onMounted(async () => {
   if (!settingsStore.loaded) await settingsStore.load()
   Object.assign(form, settingsStore.settings)
-  // 恢复主进程更新状态（用户可能离开过设置页，下载在后台继续），并订阅下载进度
-  void restoreStatus()
-  cancelProgress = ipc.updater.onProgress((p) => {
-    progress.value = p
-  })
-})
-
-onBeforeUnmount(() => {
-  // 只取消进度订阅：主进程下载任务继续，回到本页经 updater:status 恢复
-  cancelProgress?.()
+  // 脏值兜底：旧库可能没有该字段（或被手改成 "fit" 之类的非法值），下拉框会显示空白
+  form.defaultZoomMode = normalizeZoomMode(form.defaultZoomMode)
 })
 
 async function save() {
@@ -296,113 +332,13 @@ async function resetBackground() {
   }
 }
 
-// —— 应用内更新（「关于」分组）：本地状态与主进程 updaterService 同步 ——
-
-type UpdateState = 'idle' | 'checking' | 'available' | 'notAvailable' | 'downloading' | 'ready'
-
-const currentVersion = ref('')
-const autoSupported = ref(true)
-const state = ref<UpdateState>('idle')
-const newVersion = ref<string | null>(null)
-const notesText = ref('')
-const showNotes = ref(true)
-const progress = ref<UpdateProgress | null>(null)
-const errorMsg = ref('')
-// 失败重试的动作来源：检查失败重查、下载失败重下
-let lastAction: 'check' | 'download' | null = null
-// macOS「前往下载」的跳转地址（由主进程拼接并白名单放行，渲染层不拼 URL）
-let releaseUrl: string | null = null
-let cancelProgress: (() => void) | null = null
-
-const notesVisible = computed(() => state.value === 'available' && showNotes.value && Boolean(notesText.value))
-// 单行内容（右侧仅操作按钮）时标签与按钮垂直居中；出现说明 / 进度 / 状态文案后标签回顶部对齐
-const singleLine = computed(() => state.value === 'idle')
-const progressPercent = computed(() => Math.round(progress.value?.percent ?? 0))
-const progressText = computed(() => {
-  const p = progress.value
-  if (!p) return t('settings.update.preparing')
-  return `${progressPercent.value}% · ${formatBytes(p.transferred)} / ${formatBytes(p.total)} · ${formatSpeed(p.bytesPerSecond)}`
-})
-
-async function restoreStatus() {
-  try {
-    const s = await ipc.updater.status()
-    currentVersion.value = s.currentVersion
-    autoSupported.value = s.autoUpdateSupported
-    state.value = s.state
-    newVersion.value = s.newVersion
-    progress.value = s.progress
-  } catch {
-    // status 为本地 IPC 不应失败；兜底显示占位符
-    currentVersion.value = '—'
-  }
-}
-
-async function check() {
-  if (state.value === 'checking' || state.value === 'downloading') return
-  state.value = 'checking'
-  errorMsg.value = ''
-  lastAction = 'check'
-  try {
-    const result = await ipc.updater.check()
-    state.value = result.isUpdateAvailable ? 'available' : 'notAvailable'
-    newVersion.value = result.newVersion
-    notesText.value = result.releaseNotes ? cleanReleaseNotes(result.releaseNotes) : ''
-    showNotes.value = true
-    releaseUrl = result.releaseUrl
-    autoSupported.value = result.autoUpdateSupported
-  } catch (e) {
-    // 主进程 message 仅作日志兜底：IpcError 按 code 映射，其余走本地状态文案
-    state.value = 'idle'
-    errorMsg.value = e instanceof IpcError ? localizeError(e) : t('settings.update.checkFailed')
-  }
-}
-
-async function download() {
-  if (state.value !== 'available') return
-  state.value = 'downloading'
-  errorMsg.value = ''
-  progress.value = null
-  lastAction = 'download'
-  try {
-    await ipc.updater.download()
-    state.value = 'ready'
-  } catch (e) {
-    // 失败回 available：保留「下载更新」按钮供重试
-    state.value = 'available'
-    errorMsg.value = e instanceof IpcError ? localizeError(e) : t('settings.update.downloadFailed')
-  }
-}
-
-/** available 态主按钮：Windows 走下载，macOS 跳转浏览器（Release 页，主进程白名单放行） */
-async function downloadOrOpen() {
-  if (autoSupported.value) {
-    await download()
-  } else if (releaseUrl) {
-    try {
-      await ipc.shell.openExternal(releaseUrl)
-    } catch {
-      // 跳转失败不构成阻塞错误（url 由主进程拼接、白名单必过，仅剩系统层异常）
-    }
-  }
-}
-
-function install() {
-  // 安装即退出应用（静默装回原目录并自动重启），返回值无消费方
-  ipc.updater.install()
-}
-
-function retry() {
-  if (lastAction === 'download') void download()
-  else void check()
-}
+// 当前版本与软件更新都由 UpdatePanel 自己从主进程 updater.status 读取并在「关于」行内展示
 </script>
 
 <style scoped>
 .settings-view {
   height: 100vh;
   overflow-y: auto;
-  /* [改动] 背景层接 --page-bg-image */
   background: var(--page-veil), var(--page-bg-image) center / cover no-repeat, var(--bg);
   color: var(--text);
 }
@@ -410,49 +346,90 @@ function retry() {
 .groups {
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  max-width: 640px;
-  padding: 20px 40px 48px;
-  /* 整块设置面板贴右：左外边距吃掉剩余宽度（原为贴左，右侧留大片空白） */
-  margin-left: auto;
+  gap: 32px;
+  /* 单列居中：原 margin-left: auto 把整块推到右边（「右侧孤岛」），改为左右自动居中 */
+  max-width: 720px;
+  margin-inline: auto;
+  padding: 24px 40px 56px;
 }
 
 .group-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-muted);
-  margin: 0 0 8px;
+  letter-spacing: 0.02em;
+  /* 标题属「标签」不属「内容」：与卡片的 10px 小于组间 32px */
+  margin: 0 0 10px;
 }
 
 .group-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 4px 20px;
+  /* 与全局卡片圆角 12px 对齐（原 10px） */
+  border-radius: 12px;
+  /* 上下 4px 是给 .row-link 内嵌浮层（inset: 0 4px）留的呼吸位，横向 16px 与分割线内缩对齐 */
+  padding: 4px 16px;
 }
 
 .row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 13px 0;
-  /* 统一行高：以最高的控件行（select/input ≈ 60px）为基准，文字行 / 入口行 / checkbox 行由 min-height 撑齐；
-     全局未设 border-box，这里须显式声明让 min-height 含 padding；软件更新行多行态内容更高时自然撑开 */
+  /* 行高改由 min-height 负责，padding 归零（原 60px 行高 + 26px padding 造成表格感） */
+  padding: 0;
+  /* 全局未设 border-box，这里须显式声明让 min-height 含 padding；软件更新行多行态自然撑开 */
   box-sizing: border-box;
-  min-height: 60px;
+  min-height: 56px;
 }
 
-.row:not(:last-child) {
-  border-bottom: 1px solid var(--border);}
+/* 纯文本行 / 开关行去掉表单控件后 48px 足够 */
+.row.is-text {
+  min-height: 48px;
+}
+
+/* 分割线：左右各内缩 16px、不接到卡片边框（原为通栏 border-bottom） */
+.row:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 1px;
+  background: var(--border);
+}
 
 /* 标签左对齐、弹性宽度：英文长标签允许换行，控件优先 */
 .row-label {
-  flex: 0 1 200px;
+  flex: 0 1 220px;
   min-width: 140px;
   font-size: 13.5px;
   color: var(--text-secondary);
   overflow-wrap: break-word;
+}
+
+/* 控件列：右对齐并保证最小宽度，三语文案长度差异下控件左沿仍对齐 */
+.row > :last-child {
+  min-width: 160px;
+  justify-content: flex-end;
+}
+
+/* 数字输入 / 开关不参与上面的最小宽度（否则会被拉成一根长条） */
+.row input[type='number'] {
+  min-width: 0;
+  width: 88px;
+  flex: none;
+}
+
+.row input[type='checkbox'] {
+  min-width: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  accent-color: var(--brand);
 }
 
 /* 行内右侧动作组（背景图：状态文字 + 选择 / 恢复默认） */
@@ -478,15 +455,16 @@ function retry() {
   text-align: right;
 }
 
-/* 「数据」分组入口行：整行可点，负边距撑满卡片宽度（点击热区覆盖卡片内边距） */
+/* 「数据与工具」分组入口行：整行可点，负边距撑满卡片宽度（点击热区覆盖卡片内边距） */
 .row-link {
   position: relative;
   /* 建立独立层叠上下文：悬停浮层靠 z-index:-1 垫到文字下方，
      否则会下沉到卡片背景之下或（无此声明时）盖到文字之上 */
   isolation: isolate;
-  width: calc(100% + 40px);
-  margin: 0 -20px;
-  padding: 13px 20px;
+  /* 与 .group-card 的横向 padding（16px）严格同步：卡片 padding 一变这里必须跟着变 */
+  width: calc(100% + 32px);
+  margin: 0 -16px;
+  padding: 0 16px;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -519,19 +497,9 @@ function retry() {
 }
 
 /* 非末行不用按钮自带下边框：全宽按钮的 1px 边框会通栏贴到卡片边框，且两端随
-   border-radius 起翘；改由 ::after 画与其它分组同规格的发丝线（20px 内缩、直角端点） */
+   border-radius 起翘；分割线统一由 .row:not(:last-child)::after 的 16px 内缩细线绘制 */
 .row-link:not(:last-child) {
   border-bottom: none;
-}
-
-.row-link:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  left: 20px;
-  right: 20px;
-  bottom: 0;
-  height: 1px;
-  background: var(--border);
 }
 
 /* 覆盖全局 button:hover 的整块底色，只保留内缩浮层 */
@@ -565,80 +533,4 @@ function retry() {
 .row-link:hover .chevron {
   color: var(--brand);
 }
-
-/* —— 「软件更新」行：右侧状态区（说明 / 进度条 / 按钮纵向堆叠，右对齐）—— */
-.update-row {
-  align-items: flex-start;
-}
-
-/* 单行态（右侧仅按钮一行）：标签与按钮垂直居中，与其他设置行观感一致 */
-.update-row.update-single {
-  align-items: center;
-}
-
-.update-body {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10px;
-}
-
-.update-text {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.update-error {
-  color: var(--danger);
-}
-
-/* 更新说明：清洗后纯文本；全局未设 border-box，这里局部声明防止 padding 撑破容器 */
-.update-notes {
-  box-sizing: border-box;
-  margin: 0;
-  width: 100%;
-  max-height: 180px;
-  overflow-y: auto;
-  padding: 10px 12px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--text-secondary);
-  background: var(--surface-2);
-  border-radius: 8px;
-}
-
-.update-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* 下载进度：细轨道 + 品牌色填充（宽度随广播频率平滑过渡） */
-.update-progress {
-  width: 100%;
-}
-
-.progress-track {
-  height: 6px;
-  border-radius: 3px;
-  background: var(--placeholder);
-  overflow: hidden;
-}
-
-.progress-fill {
-  height: 100%;
-  border-radius: 3px;
-  background: var(--brand);
-  transition: width 0.2s ease;
-}
-
-.progress-text {
-  display: block;
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--text-muted);
-  text-align: right;
-}</style>
+</style>

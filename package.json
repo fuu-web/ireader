@@ -1,7 +1,7 @@
 {
   "name": "ireader",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "IReader - 离线本地漫画 PDF 阅读器",
   "author": "IReader",
   "type": "module",
@@ -78,12 +78,13 @@
       "target": [
         "nsis"
       ],
-      "artifactName": "IReader-${version}-win.${ext}"
+      "artifactName": "IReader-${version}-win.${ext}",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     },
-    "asar": true
+    "asar": false
   }
 }

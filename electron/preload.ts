@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AiProviderConfig,
   AiTestResult,
+  AiPageTranslatePayload,
+  AiPageTranslateResult,
   AiTranslatePayload,
   AiTranslateResult,
   AiTranslationInput,
@@ -9,6 +11,7 @@ import type {
   Book,
   CaptureRegionRect,
   Collection,
+  EpubPageMapInfo,
   LibraryChangedPayload,
   LibraryImportResult,
   LibraryRemoveResult,
@@ -17,6 +20,11 @@ import type {
   ReadingStatsSummary,
   Result,
   Settings,
+  SilentFolder,
+  SilentSyncSummary,
+  Space,
+  SpaceAssignment,
+  SpaceBatchAssignment,
   UpdateCheckResult,
   UpdateProgress,
   UpdateStatus,
@@ -31,15 +39,15 @@ const ireaderApi = {
     pickBookFiles: (): Promise<Result<string[] | null>> =>
       ipcRenderer.invoke('dialog:pickBookFiles'),
     /** 选择漫画文件夹（可多选）：选中的文件夹按「一个文件夹 = 一本漫画」展开 */
-    // [改动] 返回 string[]（多选文件夹）
     pickFolder: (): Promise<Result<string[] | null>> => ipcRenderer.invoke('dialog:pickFolder'),
   },
   library: {
     import: (
       paths: string[],
-      collectionId?: number | null
+      collectionId?: number | null,
+      spaceId?: number | null
     ): Promise<Result<LibraryImportResult>> =>
-      ipcRenderer.invoke('library:import', { paths, collectionId }),
+      ipcRenderer.invoke('library:import', { paths, collectionId, spaceId }),
     list: (): Promise<Result<Book[]>> => ipcRenderer.invoke('library:list'),
     remove: (bookId: number, deleteFile?: boolean): Promise<Result<void>> =>
       ipcRenderer.invoke('library:remove', { bookId, deleteFile }),
@@ -60,15 +68,51 @@ const ireaderApi = {
       return () => ipcRenderer.off('library:changed', handler)
     },
   },
+  /** 静默监视目录（设置 → 更多 → 静默） */
+  watch: {
+    list: (): Promise<Result<SilentFolder[]>> => ipcRenderer.invoke('watch:list'),
+    add: (inputPath: string): Promise<Result<SilentFolder>> =>
+      ipcRenderer.invoke('watch:add', { path: inputPath }),
+    remove: (id: number): Promise<Result<void>> => ipcRenderer.invoke('watch:remove', { id }),
+    rescan: (id?: number): Promise<Result<SilentSyncSummary>> =>
+      ipcRenderer.invoke('watch:rescan', { id }),
+    /** 静默目录列表变化（添加/取消/扫描状态）广播 */
+    onChanged: (listener: () => void) => {
+      const handler = () => listener()
+      ipcRenderer.on('watch:changed', handler)
+      return () => ipcRenderer.off('watch:changed', handler)
+    },
+  },
   reader: {
     open: (bookId: number): Promise<Result<ReaderOpenResult>> =>
       ipcRenderer.invoke('reader:open', { bookId }),
     saveProgress: (bookId: number, progress: ReadingProgress): Promise<Result<void>> =>
       ipcRenderer.invoke('reader:saveProgress', { bookId, progress }),
+    /** EPUB 形态判定（图片逐页书 / 文字型）：渲染层分流用，页表缓存命中时 ≈ 一次 stat */
+    epubInfo: (bookId: number): Promise<Result<EpubPageMapInfo>> =>
+      ipcRenderer.invoke('reader:epubInfo', { bookId }),
+    /** 页型地图：每页高宽比（0 = 未知），供智能方向切换判定长图段 */
+    aspectMap: (bookId: number): Promise<Result<{ ratios: number[]; cached: boolean }>> =>
+      ipcRenderer.invoke('reader:aspectMap', { bookId }),
+    /** 渲染层量完 PDF 页型后回传保存（主进程负责算版本键） */
+    saveAspectMap: (bookId: number, ratios: number[]): Promise<Result<void>> =>
+      ipcRenderer.invoke('reader:saveAspectMap', { bookId, ratios }),
+  },
+  space: {
+    list: (): Promise<Result<Space[]>> => ipcRenderer.invoke('space:list'),
+    create: (title: string): Promise<Result<Space>> =>
+      ipcRenderer.invoke('space:create', { title }),
+    rename: (id: number, title: string): Promise<Result<Space>> =>
+      ipcRenderer.invoke('space:rename', { id, title }),
+    remove: (id: number): Promise<Result<void>> => ipcRenderer.invoke('space:remove', { id }),
+    assign: (assignment: SpaceAssignment): Promise<Result<void>> =>
+      ipcRenderer.invoke('space:assign', assignment),
+    assignMany: (assignment: SpaceBatchAssignment): Promise<Result<void>> =>
+      ipcRenderer.invoke('space:assignMany', assignment),
   },
   collection: {
-    create: (title: string): Promise<Result<Collection>> =>
-      ipcRenderer.invoke('collection:create', title),
+    create: (title: string, spaceId: number | null = null): Promise<Result<Collection>> =>
+      ipcRenderer.invoke('collection:create', title, spaceId),
     list: (): Promise<Result<Collection[]>> => ipcRenderer.invoke('collection:list'),
     remove: (id: number): Promise<Result<void>> => ipcRenderer.invoke('collection:remove', { id }),
     rename: (id: number, title: string): Promise<Result<Collection>> =>
@@ -78,7 +122,6 @@ const ireaderApi = {
     submit: (bookId: number, image: ArrayBuffer, numPages: number): Promise<Result<void>> =>
       ipcRenderer.invoke('cover:submit', { bookId, image, numPages }),
   },
-  // [新增] background 命名空间
   background: {
     /** 选择并保存自定义背景图；返回文件名，用户取消时为 null */
     choose: (): Promise<Result<string | null>> => ipcRenderer.invoke('background:choose'),
@@ -101,6 +144,8 @@ const ireaderApi = {
     /** 框选翻译（唯一外发图片的入口，由用户拖框触发） */
     translate: (payload: AiTranslatePayload): Promise<Result<AiTranslateResult>> =>
       ipcRenderer.invoke('ai:translate', payload),
+    translatePage: (payload: AiPageTranslatePayload): Promise<Result<AiPageTranslateResult>> =>
+      ipcRenderer.invoke('ai:translatePage', payload),
     /** 配置页测试连接：用尚未保存的草稿配置发一条最小请求 */
     test: (provider: AiProviderConfig): Promise<Result<AiTestResult>> =>
       ipcRenderer.invoke('ai:test', { provider }),
@@ -135,6 +180,11 @@ const ireaderApi = {
       ipcRenderer.invoke('window:setFullscreen', { fullscreen }),
     /** 读取窗口当前全屏态（渲染层启动时同步一次） */
     getFullscreen: (): Promise<Result<boolean>> => ipcRenderer.invoke('window:getFullscreen'),
+    /** 同步原生窗口外观（标题栏/系统菜单/滚动条）到当前主题 */
+    setTheme: (theme: 'light' | 'dark'): Promise<Result<void>> =>
+      ipcRenderer.invoke('window:setTheme', { theme }),
+    /** 全屏切换后复位页面缩放（清整层视觉缩放 + 请求整幅重绘） */
+    resetPageScale: (): Promise<Result<void>> => ipcRenderer.invoke('window:resetPageScale'),
     /** 订阅窗口全屏变化（返回取消函数，仿 library.onChanged） */
     onFullscreenChanged: (listener: (payload: WindowFullscreenState) => void) => {
       const handler = (_event: unknown, payload: WindowFullscreenState) => listener(payload)

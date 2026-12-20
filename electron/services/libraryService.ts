@@ -5,24 +5,62 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { booksRepo, type BookRow } from '../db/repos/booksRepo'
 import { collectionsRepo } from '../db/repos/collectionsRepo'
-import { progressRepo, toReadingProgress } from '../db/repos/progressRepo'
-// [改动] 引 PagedImageFormat
-import type { Book, PagedImageFormat } from '../../shared/types'
+import { progressRepo, toReadingProgress, type ProgressRow } from '../db/repos/progressRepo'
+import { spacesRepo } from '../db/repos/spacesRepo'
+import { watchRootsRepo } from '../db/repos/watchRootsRepo'
+import type { Book, BookFormat, PagedImageFormat } from '../../shared/types'
 import { isPagedImageFormat } from '../../shared/types'
+import { spaceService } from './spaceService'
 import { getCoverUrl } from './coverService'
 import { countPages as countCbzPages } from './cbzService'
 import { countPages as countMobiPages } from './mobiService'
-// [新增] 引 dir 页数 / 导入扫描
 import { countPages as countDirPages } from './dirService'
 import { collectImportCandidates, detectFormat } from './libraryScan'
+import { readGalleryInfo, type GalleryInfo } from './galleryInfo'
+import { readComicInfo } from './comicInfo'
 import * as logger from './logger'
+import type { WatchSnapshotEntry } from './watchDiff'
 
 // 格式判定与导入扫描集中在 libraryScan（纯 IO，可单测）；此处再导出，保持 protocol 等旧调用点不变
 export { detectFormat }
 
-function rowToBook(row: BookRow): Book {
-  const missing = !fs.existsSync(row.file_path)
-  const progressRow = progressRepo.findByBookId(row.id)
+/**
+ * 缺书校验缓存：list() 原来对每本书做一次 fs.existsSync，七百本就是七百次同步 stat，
+ * 全部压在 IPC 事件循环上（期间封面请求等其它 IPC 都在排队）。
+ * 列表路径改读这份缓存；真实校验由 startMissingScan 在后台分批跑，
+ * 打开单本时 getById 仍做一次实时 stat 兜底（MissingFileDialog 的拦截不受影响）。
+ */
+const missingCache = new Map<number, boolean>()
+let missingScanStarted = false
+
+/**
+ * 后台分批校验全库文件存在性：每批 50 本，批间 setImmediate 让出事件循环，
+ * 不阻塞任何 IPC。完成后把「缺失的书」通过回调交给 handlers 发 library:changed。
+ * 幂等：重复调用只跑一次（导入 / 重定位 / 打开时各自维护缓存条目）。
+ */
+export function startMissingScan(onMissingFound: (missingIds: number[]) => void): void {
+  if (missingScanStarted) return
+  missingScanStarted = true
+  const rows = booksRepo.listAll()
+  const missingIds: number[] = []
+  let i = 0
+  const step = (): void => {
+    const end = Math.min(i + 50, rows.length)
+    for (; i < end; i++) {
+      const missing = !fs.existsSync(rows[i].file_path)
+      missingCache.set(rows[i].id, missing)
+      if (missing) missingIds.push(rows[i].id)
+    }
+    if (i < rows.length) {
+      setImmediate(step)
+      return
+    }
+    if (missingIds.length) onMissingFound(missingIds)
+  }
+  setImmediate(step)
+}
+
+function rowToBook(row: BookRow, progressRow: ProgressRow | null, missing: boolean): Book {
   return {
     id: row.id,
     title: row.title,
@@ -34,7 +72,10 @@ function rowToBook(row: BookRow): Book {
     addedAt: row.added_at,
     lastOpenedAt: row.last_opened_at,
     collectionId: row.collection_id,
-    author: row.author_name,  // [新增] 映射 author
+    spaceId: row.space_id ?? null,
+    author: row.author_name,
+    series: row.series,
+    volume: row.volume,
     missing,
     progress: progressRow ? toReadingProgress(progressRow) : null,
   }
@@ -109,6 +150,94 @@ const PAGE_COUNTERS: Record<PagedImageFormat, (filePath: string) => Promise<numb
   dir: countDirPages,
 }
 
+/** 逐页图片格式的页数统计（非逐页格式返回 0，由封面/阅读流程自行补齐） */
+export async function countPagedPages(format: BookFormat, filePath: string): Promise<number> {
+  if (!isPagedImageFormat(format)) return 0
+  return PAGE_COUNTERS[format](filePath)
+}
+
+/** 自动书名：普通文件去扩展名，图片文件夹用目录名 */
+function autoTitleOf(bookPath: string, format: BookFormat): string {
+  return format === 'dir' ? path.basename(bookPath) : path.basename(bookPath, path.extname(bookPath))
+}
+
+/** 供改名配对用：当前书名是否仍是按路径自动派生的（手动改过名就不跟着改） */
+export function isAutoTitle(title: string, bookPath: string, format: BookFormat): boolean {
+  return title === autoTitleOf(bookPath, format)
+}
+
+export { autoTitleOf }
+
+interface InsertBookOptions {
+  bookPath: string
+  format: BookFormat
+  gallery?: GalleryInfo
+  collectionId: number | null
+  spaceId: number | null
+  watchRootId?: number | null
+  fileKey?: string | null
+  fileMtimeMs?: number | null
+}
+
+/** 单个候选落库（导入与静默扫描共用）：已存在同路径/同画廊返回 skipped */
+async function insertBookFromCandidate(
+  opts: InsertBookOptions
+): Promise<{ status: 'added'; row: BookRow; author?: [string, string] } | { status: 'skipped' }> {
+  const { bookPath, format, gallery, collectionId, spaceId } = opts
+  if (booksRepo.findByPath(bookPath)) return { status: 'skipped' }
+  // 同一本画廊重复下载（换了目录名/换了位置）不重复入库
+  if (gallery && booksRepo.findByGalleryId(gallery.id)) {
+    logger.info(`[libraryService] 画廊 ${gallery.id} 已存在，跳过：${bookPath}`)
+    return { status: 'skipped' }
+  }
+  const stat = fs.statSync(bookPath)
+  // 书名：画廊格式用 info.json 里选出的标题；普通文件夹用目录名；文件去掉扩展名
+  const title = gallery?.title || autoTitleOf(bookPath, format)
+  let totalPages = 0
+  try {
+    totalPages = await countPagedPages(format, bookPath)
+  } catch (e) {
+    // 统计失败不中止导入：书仍入库（0 页），由封面队列与打开时错误兜底
+    logger.warn(
+      `[libraryService] ${format} 页数统计失败：${bookPath}（${e instanceof Error ? e.message : String(e)}）`
+    )
+  }
+  // 元数据页数与磁盘实际图片数不一致时以磁盘为准（用户可能删过页），只记日志
+  if (gallery && gallery.numPages > 0 && totalPages > 0 && gallery.numPages !== totalPages) {
+    logger.warn(
+      `[libraryService] 画廊 ${gallery.id} 页数不一致：info=${gallery.numPages} 实际=${totalPages}`
+    )
+  }
+  // ComicInfo.xml：只有 CBZ 会带；读不到是常态，绝不影响导入
+  const comic = format === 'cbz' ? await readComicInfo(bookPath).catch(() => null) : null
+  const row = booksRepo.insert({
+    title,
+    filePath: bookPath,
+    // 文件夹没有单一文件大小：记 0，避免用整目录体积误导
+    fileSize: format === 'dir' ? 0 : stat.size,
+    addedAt: Date.now(),
+    collectionId,
+    // 合集成员不直接挂空间（跟随合集）；独立导入才带 spaceId
+    spaceId: collectionId === null ? spaceId : null,
+    totalPages,
+    authorKey: gallery?.authorKey ?? null,
+    authorName: gallery?.authorName ?? null,
+    galleryId: gallery?.id ?? null,
+    series: comic?.series ?? null,
+    volume: comic?.number ?? null,
+    watchRootId: opts.watchRootId ?? null,
+    fileKey: opts.fileKey ?? null,
+    fileMtimeMs: opts.fileMtimeMs ?? null,
+  })
+  // 手动重新导入同一路径：清掉之前的「移除但保留文件」忽略记录
+  watchRootsRepo.removeIgnoreByPath(bookPath)
+  // 刚落库的书：文件刚 stat 过、必然无阅读进度，不再回查
+  missingCache.set(row.id, false)
+  const author: [string, string] | undefined =
+    gallery?.authorKey && gallery.authorName ? [gallery.authorKey, gallery.authorName] : undefined
+  return { status: 'added', row, author }
+}
+
 export const libraryService = {
   /**
    * 导入文件/文件夹列表，递归扫描 PDF/EPUB/CBZ/MOBI 与「图片文件夹漫画」，按路径去重落库。
@@ -118,73 +247,48 @@ export const libraryService = {
    */
   async importPaths(
     inputPaths: string[],
-    collectionId: number | null = null
-  ): Promise<{ added: Book[]; skipped: number }> {
+    collectionId: number | null = null,
+    spaceId: number | null = null
+  ): Promise<{ added: Book[]; skipped: number; targetUnavailable?: true }> {
+    if (collectionId !== null && spaceId !== null) {
+      throw { code: 'INVALID_PARAMS', message: '合集与空间不能同时指定' }
+    }
     if (collectionId !== null && !collectionsRepo.exists(collectionId)) {
       throw { code: 'FILE_NOT_FOUND', message: 'collection not found' }
     }
-    const candidates = collectImportCandidates(inputPaths)  // [改动] 一个文件夹 = 一本
+    spaceService.validateSelection(spaceId)
+    const candidates = collectImportCandidates(inputPaths)
     const added: Book[] = []
     let skipped = 0
+    let targetUnavailable = false
     /** 本次导入涉及到的作者（导入结束后统一整理合集） */
     const touchedAuthors = new Map<string, string>()
 
     for (const candidate of candidates) {
-      const bookPath = candidate.path
-      if (booksRepo.findByPath(bookPath)) {
-        skipped++
-        continue
+      // 目标在导入过程中被删除：已入库的保留，停止继续往失效目标写（独立导入回退到无所属）
+      if (collectionId !== null && !collectionsRepo.exists(collectionId)) {
+        targetUnavailable = true
+        break
       }
-      const gallery = candidate.gallery
-      // 同一本画廊重复下载（换了目录名/换了位置）不重复入库
-      if (gallery && booksRepo.findByGalleryId(gallery.id)) {
-        logger.info(`[libraryService] 画廊 ${gallery.id} 已存在，跳过：${bookPath}`)
-        skipped++
-        continue
+      if (spaceId !== null && !spacesRepo.find(spaceId)) {
+        targetUnavailable = true
+        break
       }
-      const stat = fs.statSync(bookPath)
-      const format = candidate.format
-      // 书名：画廊格式用 info.json 里选出的标题；普通文件夹用目录名；文件去掉扩展名
-      const title =
-        gallery?.title ||
-        (format === 'dir'
-          ? path.basename(bookPath)
-          : path.basename(bookPath, path.extname(bookPath)))
-      let totalPages = 0
-      if (isPagedImageFormat(format)) {  // [改动] dir/cbz/mobi 共用页数统计
-        try {
-          totalPages = await PAGE_COUNTERS[format](bookPath)  // [改动] 导入时写 total_pages
-        } catch (e) {
-          // 统计失败不中止导入：书仍入库（0 页），由封面队列与打开时错误兜底
-          logger.warn(
-            `[libraryService] ${format} 页数统计失败：${bookPath}（${e instanceof Error ? e.message : String(e)}）`
-          )
-        }
-      }
-      // 元数据页数与磁盘实际图片数不一致时以磁盘为准（用户可能删过页），只记日志
-      if (gallery && gallery.numPages > 0 && totalPages > 0 && gallery.numPages !== totalPages) {
-        logger.warn(
-          `[libraryService] 画廊 ${gallery.id} 页数不一致：info=${gallery.numPages} 实际=${totalPages}`
-        )
-      }
-      const row = booksRepo.insert({
-        title,
-        filePath: bookPath,
-        // 文件夹没有单一文件大小：记 0，避免用整目录体积误导
-        fileSize: format === 'dir' ? 0 : stat.size,
-        addedAt: Date.now(),
+      const outcome = await insertBookFromCandidate({
+        bookPath: candidate.path,
+        format: candidate.format,
+        gallery: candidate.gallery,
         collectionId,
-        totalPages,
-        // [新增] 入库带作者 + gallery_id
-        authorKey: gallery?.authorKey ?? null,
-        authorName: gallery?.authorName ?? null,
-        galleryId: gallery?.id ?? null,
+        spaceId,
       })
-      // [新增] 记录涉及作者
-      if (gallery?.authorKey && gallery.authorName) {
-        touchedAuthors.set(gallery.authorKey, gallery.authorName)
+      if (outcome.status === 'skipped') {
+        skipped++
+        continue
       }
-      added.push(rowToBook(row))
+      if (outcome.author) {
+        touchedAuthors.set(outcome.author[0], outcome.author[1])
+      }
+      added.push(rowToBook(outcome.row, null, false))
     }
 
     // 作者归合集：同一作者≥2 本才建合集，且只收编还没归属合集的书
@@ -198,16 +302,90 @@ export const libraryService = {
       }
     }
 
+    return targetUnavailable
+      ? { added, skipped, targetUnavailable: true as const }
+      : { added, skipped }
+  },
+
+  /**
+   * 静默扫描发现的新书入库：字段与手工导入一致，另外写入 watch_root_id / file_key / file_mtime_ms。
+   * 所属合集/空间若已被删掉则回退为「无所属」，不让过期目标卡住扫描。
+   */
+  async importWatchedEntries(
+    rootId: number,
+    collectionId: number | null,
+    spaceId: number | null,
+    entries: readonly WatchSnapshotEntry[]
+  ): Promise<{ added: Book[]; skipped: number }> {
+    let targetCollection = collectionId
+    if (targetCollection !== null && !collectionsRepo.exists(targetCollection)) targetCollection = null
+    let targetSpace = collectionId === null ? spaceId : null
+    if (targetCollection === null && targetSpace !== null && !spacesRepo.find(targetSpace)) {
+      targetSpace = null
+    }
+    if (targetCollection !== null) targetSpace = null
+    const added: Book[] = []
+    let skipped = 0
+    const touchedAuthors = new Map<string, string>()
+    for (const entry of entries) {
+      let gallery: GalleryInfo | undefined
+      if (entry.format === 'dir') {
+        try {
+          gallery = readGalleryInfo(entry.path) ?? undefined
+        } catch {
+          gallery = undefined
+        }
+      }
+      const outcome = await insertBookFromCandidate({
+        bookPath: entry.path,
+        format: entry.format,
+        gallery,
+        collectionId: targetCollection,
+        spaceId: targetSpace,
+        watchRootId: rootId,
+        fileKey: entry.fileKey,
+        fileMtimeMs: entry.mtimeMs,
+      })
+      if (outcome.status === 'skipped') {
+        skipped++
+        continue
+      }
+      if (outcome.author) touchedAuthors.set(outcome.author[0], outcome.author[1])
+      added.push(rowToBook(outcome.row, null, false))
+    }
+    for (const [authorKey, authorName] of touchedAuthors) {
+      try {
+        ensureAuthorCollection(authorKey, authorName)
+      } catch (e) {
+        logger.warn(
+          `[libraryService] 作者合集整理失败：${authorName}（${e instanceof Error ? e.message : String(e)}）`
+        )
+      }
+    }
     return { added, skipped }
   },
 
   list(): Book[] {
-    return booksRepo.listAll().map(rowToBook)
+    // 两条查询取全（书 + 进度），缺书读后台校验缓存：
+    // 原实现每本一次 existsSync + 一次进度查询，700 本 ≈ 130ms 同步阻塞，现在 <10ms
+    const progress = progressRepo.all()
+    return booksRepo
+      .listAll()
+      .map((row) => rowToBook(row, progress.get(row.id) ?? null, missingCache.get(row.id) ?? false))
   },
 
   getById(id: number): Book | undefined {
     const row = booksRepo.findById(id)
-    return row ? rowToBook(row) : undefined
+    if (!row) return undefined
+    // 单本实时校验：打开 / 重命名等路径要拿到准确的缺失态，顺手刷新缓存
+    const missing = !fs.existsSync(row.file_path)
+    missingCache.set(id, missing)
+    return rowToBook(row, progressRepo.findByBookId(id) ?? null, missing)
+  },
+
+  /** 静默同步确认这些书路径存在：刷新缺书缓存，避免刚改名/移动的书还挂着「文件缺失」徽章 */
+  markPresent(ids: readonly number[]): void {
+    for (const id of ids) missingCache.set(id, false)
   },
 
   rename(id: number, title: string): Book | undefined {
@@ -215,10 +393,23 @@ export const libraryService = {
     return this.getById(id)
   },
 
-  remove(id: number, deleteFile: boolean): void {
+  remove(
+    id: number,
+    deleteFile: boolean,
+    options?: { skipWatchIgnore?: boolean }
+  ): void {
     const row = booksRepo.findById(id)
+    // 受静默监视的书：用户在软件里「移除记录但保留文件」后写入忽略表，避免下次扫描又冒出来
+    if (
+      row?.watch_root_id != null &&
+      !deleteFile &&
+      !options?.skipWatchIgnore &&
+      fs.existsSync(row.file_path)
+    ) {
+      watchRootsRepo.addIgnore(row.watch_root_id, row.file_path, Date.now())
+    }
     booksRepo.remove(id) // reading_progress 通过外键 ON DELETE CASCADE 级联删除
-    // [新增] 删书后清空作者合集
+    missingCache.delete(id)
     if (deleteFile && row) removeSourceFile(row.file_path)
     pruneEmptyAuthorCollections()
   },
@@ -229,7 +420,11 @@ export const libraryService = {
    * @param deleteFile 是否同时删除磁盘原文件
    * @returns 实际移除的 id 列表（库中不存在的 id 被忽略）
    */
-  removeMany(ids: number[], deleteFile: boolean): number[] {
+  removeMany(
+    ids: number[],
+    deleteFile: boolean,
+    options?: { skipWatchIgnore?: boolean }
+  ): number[] {
     // 只保留正整数 id（脏值过滤而非报错，避免一批里一个坏 id 拖垮整批），去重后为空则拒绝
     const uniqueIds = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))]
     if (!uniqueIds.length) throw { code: 'INVALID_PARAMS', message: 'bookIds 不能为空' }
@@ -238,9 +433,17 @@ export const libraryService = {
       .filter((row): row is BookRow => Boolean(row))
     if (!rows.length) return []
 
+    if (!deleteFile && !options?.skipWatchIgnore) {
+      for (const row of rows) {
+        if (row.watch_root_id != null && fs.existsSync(row.file_path)) {
+          watchRootsRepo.addIgnore(row.watch_root_id, row.file_path, Date.now())
+        }
+      }
+    }
     booksRepo.removeMany(rows.map((row) => row.id)) // 进度 / 统计随外键级联清理
+    for (const row of rows) missingCache.delete(row.id)
     if (deleteFile) {
-      for (const row of rows) removeSourceFile(row.file_path)  // [改动] 批量删除走 removeSourceFile
+      for (const row of rows) removeSourceFile(row.file_path)
     }
     // 整批删完后作者合集会空出来，一并清掉（否则文库页会留下空合集卡片）
     pruneEmptyAuthorCollections()

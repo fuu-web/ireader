@@ -4,8 +4,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { BookFormat } from '../../shared/types'
-import { hasPageImages } from './dirService'
+import { hasPageImages, isImageFile, resolvePageRoot } from './dirService'
 import { readGalleryInfo, type GalleryInfo } from './galleryInfo'
+import type { WatchScanResult, WatchSnapshotEntry } from './watchDiff'
 
 /** 受支持的单文件格式扩展名 */
 const SUPPORTED_EXTS = ['.pdf', '.epub', '.zip', '.cbz', '.mobi']
@@ -88,4 +89,121 @@ export function collectImportCandidates(inputPaths: readonly string[]): ImportCa
 
   for (const p of inputPaths) walk(p)
   return [...found.values()]
+}
+
+/** 从一个文件/目录 stat 构造快照项；单文件不支持或 stat 失败返回 null */
+async function makeWatchEntry(
+  real: string,
+  rootId: number
+): Promise<{ entry: WatchSnapshotEntry; isDirectory: boolean } | null> {
+  let st: fs.BigIntStats
+  try {
+    st = await fs.promises.stat(real, { bigint: true })
+  } catch {
+    return null
+  }
+  const fileKey = st.ino !== 0n ? `${st.dev}:${st.ino}` : null
+  const mtimeMs = Number(st.mtimeMs)
+  if (st.isDirectory()) {
+    const gallery = readGalleryInfo(real)
+    // 下载器先写 info.json 再逐张下图：实际图片数还没到 num_pages 就是半截书，
+    // 标记 incomplete，调用方先不入库、也不据此删封面重算（否则下载期间反复折腾）
+    let incomplete = false
+    if (gallery && gallery.numPages > 0) {
+      try {
+        const pageRoot = resolvePageRoot(real) ?? real
+        const names = await fs.promises.readdir(pageRoot)
+        incomplete = names.filter(isImageFile).length < gallery.numPages
+      } catch {
+        incomplete = true
+      }
+    }
+    return {
+      entry: {
+        path: real,
+        format: 'dir',
+        galleryId: gallery?.id ?? null,
+        fileKey,
+        size: Number(st.size),
+        mtimeMs,
+        isDir: true,
+        rootId,
+        incomplete,
+      },
+      isDirectory: true,
+    }
+  }
+  if (!st.isFile()) return null
+  const ext = path.extname(real).toLowerCase()
+  if (!SUPPORTED_EXTS.includes(ext)) return null
+  return {
+    entry: {
+      path: real,
+      format: detectFormat(real),
+      galleryId: null,
+      fileKey,
+      size: Number(st.size),
+      mtimeMs,
+      isDir: false,
+      rootId,
+    },
+    isDirectory: false,
+  }
+}
+
+/**
+ * 异步扫描一个静默监视目录，得到与 collectImportCandidates 同口径的候选快照。
+ * 目录结构与导入扫描一致：能取到页面图片的目录 = 一本图片文件夹漫画，不再下钻；
+ * 否则递归子目录；隐藏目录 / __MACOSX 跳过，符号链接不跟随。
+ * 根目录本身读不了会 throw（调用方记 last_error 并跳过删除）；子目录读失败标 complete=false。
+ */
+export async function scanWatchRoot(rootPath: string, rootId: number): Promise<WatchScanResult> {
+  const realRoot = await fs.promises.realpath(rootPath)
+  const rootStat = await fs.promises.stat(realRoot)
+  if (!rootStat.isDirectory()) throw new Error('不是文件夹')
+
+  const entries: WatchSnapshotEntry[] = []
+  let complete = true
+  let visited = 0
+
+  async function walk(dirPath: string, isRoot: boolean): Promise<void> {
+    if (!isRoot) {
+      const name = path.basename(dirPath)
+      if (name.startsWith('.') || name === '__MACOSX') return
+      if (hasPageImages(dirPath)) {
+        const made = await makeWatchEntry(dirPath, rootId)
+        if (made) entries.push(made.entry)
+        return
+      }
+    }
+    let children: fs.Dirent[]
+    try {
+      children = await fs.promises.readdir(dirPath, { withFileTypes: true })
+    } catch {
+      complete = false
+      return
+    }
+    for (const child of children) {
+      if (child.isSymbolicLink()) continue
+      const childPath = path.join(dirPath, child.name)
+      if (child.isDirectory()) {
+        await walk(childPath, false)
+      } else if (child.isFile()) {
+        const made = await makeWatchEntry(childPath, rootId)
+        if (made) entries.push(made.entry)
+      }
+      if (++visited % 100 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+    }
+  }
+
+  // 根目录自身若就是图片文件夹（理论上不会被登记）也按图片文件夹处理
+  if (hasPageImages(realRoot)) {
+    const made = await makeWatchEntry(realRoot, rootId)
+    if (made) entries.push(made.entry)
+    return { entries, complete }
+  }
+  await walk(realRoot, true)
+  return { entries, complete }
 }

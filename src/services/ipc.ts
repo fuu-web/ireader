@@ -2,6 +2,7 @@
 // 对应设计文档 §6.1
 
 import type {
+  AiPageTranslatePayload,
   AiProviderConfig,
   AiTranslatePayload,
   AiTranslationInput,
@@ -10,6 +11,8 @@ import type {
   ReadingProgress,
   Result,
   Settings,
+  SpaceAssignment,
+  SpaceBatchAssignment,
 } from '../../shared/types'
 
 export class IpcError extends Error {
@@ -33,12 +36,12 @@ function api() {
 export const ipc = {
   dialog: {
     pickBookFiles: () => unwrap(api().dialog.pickBookFiles()),
-    /** 选择漫画文件夹（可多选）：返回 null 表示用户取消 */  // [改动] pickFolder() 类型改多选
+    /** 选择漫画文件夹（可多选）：返回 null 表示用户取消 */
     pickFolder: () => unwrap(api().dialog.pickFolder()),
   },
   library: {
-    import: (paths: string[], collectionId?: number | null) =>
-      unwrap(api().library.import(paths, collectionId)),
+    import: (paths: string[], collectionId?: number | null, spaceId?: number | null) =>
+      unwrap(api().library.import(paths, collectionId, spaceId)),
     list: () => unwrap(api().library.list()),
     remove: (bookId: number, deleteFile?: boolean) =>
       unwrap(api().library.remove(bookId, deleteFile)),
@@ -51,24 +54,47 @@ export const ipc = {
     onChanged: (listener: Parameters<typeof window.ireader.library.onChanged>[0]) =>
       api().library.onChanged(listener),
   },
+  watch: {
+    list: () => unwrap(api().watch.list()),
+    add: (inputPath: string) => unwrap(api().watch.add(inputPath)),
+    remove: (id: number) => unwrap(api().watch.remove(id)),
+    rescan: (id?: number) => unwrap(api().watch.rescan(id)),
+    onChanged: (listener: Parameters<typeof window.ireader.watch.onChanged>[0]) =>
+      api().watch.onChanged(listener),
+  },
   reader: {
     open: (bookId: number) => unwrap(api().reader.open(bookId)),
     saveProgress: (bookId: number, progress: ReadingProgress) =>
       unwrap(api().reader.saveProgress(bookId, progress)),
+    /** EPUB 形态判定（图片逐页书 / 文字型），供渲染层分流 */
+    epubInfo: (bookId: number) => unwrap(api().reader.epubInfo(bookId)),
+    /** 页型地图：每页高宽比（0 = 未知） */
+    aspectMap: (bookId: number) => unwrap(api().reader.aspectMap(bookId)),
+    /** PDF 页型量完后回传保存 */
+    saveAspectMap: (bookId: number, ratios: number[]) =>
+      unwrap(api().reader.saveAspectMap(bookId, ratios)),
   },
   cover: {
     submit: (bookId: number, image: ArrayBuffer, numPages: number) =>
       unwrap(api().cover.submit(bookId, image, numPages)),
   },
-  // [新增] background.choose() / reset()
   background: {
     /** 选择自定义背景图（返回保存后的文件名；取消为 null） */
     choose: () => unwrap(api().background.choose()),
     /** 删除已保存的自定义背景图 */
     reset: () => unwrap(api().background.reset()),
   },
+  space: {
+    list: () => unwrap(api().space.list()),
+    create: (title: string) => unwrap(api().space.create(title)),
+    rename: (id: number, title: string) => unwrap(api().space.rename(id, title)),
+    remove: (id: number) => unwrap(api().space.remove(id)),
+    assign: (assignment: SpaceAssignment) => unwrap(api().space.assign(assignment)),
+    assignMany: (assignment: SpaceBatchAssignment) => unwrap(api().space.assignMany(assignment)),
+  },
   collection: {
-    create: (title: string) => unwrap(api().collection.create(title)),
+    create: (title: string, spaceId: number | null = null) =>
+      unwrap(api().collection.create(title, spaceId)),
     list: () => unwrap(api().collection.list()),
     remove: (id: number) => unwrap(api().collection.remove(id)),
     rename: (id: number, title: string) => unwrap(api().collection.rename(id, title)),
@@ -84,6 +110,8 @@ export const ipc = {
   },
   ai: {
     translate: (payload: AiTranslatePayload) => unwrap(api().ai.translate(payload)),
+    /** 整页批量翻译：返回多处文字的包围盒与译文 */
+    translatePage: (payload: AiPageTranslatePayload) => unwrap(api().ai.translatePage(payload)),
     test: (provider: AiProviderConfig) => unwrap(api().ai.test(provider)),
     list: (bookId: number) => unwrap(api().ai.list(bookId)),
     save: (input: AiTranslationInput) => unwrap(api().ai.save(input)),
@@ -109,6 +137,8 @@ export const ipc = {
   window: {
     setFullscreen: (fullscreen: boolean) => unwrap(api().window.setFullscreen(fullscreen)),
     getFullscreen: () => unwrap(api().window.getFullscreen()),
+    setTheme: (theme: 'light' | 'dark') => unwrap(api().window.setTheme(theme)),
+    resetPageScale: () => unwrap(api().window.resetPageScale()),
     onFullscreenChanged: (listener: Parameters<typeof window.ireader.window.onFullscreenChanged>[0]) =>
       api().window.onFullscreenChanged(listener),
     captureRegion: (rect: CaptureRegionRect) => unwrap(api().window.captureRegion(rect)),

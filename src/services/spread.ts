@@ -20,6 +20,13 @@ export interface SpreadOptions {
   coverSinglePage: boolean
   /** 纵向行内页序：沿用切入 ttb 前的横向方向，缺省左→右（仅 ttb 生效） */
   rowOrder?: RowOrder
+  /**
+   * 必须独占一组的页码（智能切换用）：
+   * - 长图段的每一页：纵向视图里一行只放一张长图，绝不能和邻居并排
+   * - 每个段的首页：保证任何跨页组都不会横跨两段，否则「本段用什么轴」会出现歧义
+   * 缺省不限制，等价于原有行为。
+   */
+  forceSinglePages?: ReadonlySet<number>
 }
 
 /**
@@ -30,6 +37,7 @@ export function buildSpreads(totalPages: number, options: SpreadOptions): Spread
   if (totalPages <= 0) return []
 
   const groups: number[][] = []
+  const forced = options.forceSinglePages
 
   if (options.mode === 'single') {
     for (let p = 1; p <= totalPages; p++) groups.push([p])
@@ -39,9 +47,16 @@ export function buildSpreads(totalPages: number, options: SpreadOptions): Spread
       groups.push([1])
       p = 2
     }
-    for (; p <= totalPages; p += 2) {
-      if (p + 1 <= totalPages) groups.push([p, p + 1])
-      else groups.push([p])
+    while (p <= totalPages) {
+      const next = p + 1
+      // 自己被强制单页，或下一页被强制单页（并排会跨过段边界）时，本组只放一页
+      if (forced?.has(p) || next > totalPages || forced?.has(next)) {
+        groups.push([p])
+        p += 1
+      } else {
+        groups.push([p, next])
+        p += 2
+      }
     }
   }
 

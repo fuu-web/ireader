@@ -7,6 +7,7 @@ import {
   formatDurationCompact,
   formatMonthDay,
   formatRelativeDay,
+  formatRelativeTime,
   formatWeekday,
 } from './format'
 import { setLocale } from './index'
@@ -95,6 +96,45 @@ describe('formatRelativeDay', () => {
     expect(formatRelativeDay(now - DAY, now)).toBe('昨日')
     expect(formatRelativeDay(now - 5 * DAY, now)).toBe('5日前')
     expect(formatRelativeDay(now - 40 * DAY, now)).toBe('2026/9/11')
+  })
+})
+
+describe('formatRelativeTime', () => {
+  const now = new Date(2026, 9, 21, 14, 30, 0).getTime()
+
+  it('zh-CN', () => {
+    setLocale('zh-CN')
+    expect(formatRelativeTime(now - 20_000, now)).toBe('刚刚')
+    expect(formatRelativeTime(now - 5 * MIN, now)).toBe('5 分钟前')
+    expect(formatRelativeTime(now - 3 * HOUR, now)).toBe('3 小时前')
+    expect(formatRelativeTime(now - DAY, now)).toBe('昨天')
+    expect(formatRelativeTime(now - 5 * DAY, now)).toBe('5 天前')
+  })
+
+  it('en', () => {
+    setLocale('en')
+    expect(formatRelativeTime(now - 20_000, now)).toBe('Just now')
+    expect(formatRelativeTime(now - MIN, now)).toBe('1 minute ago')
+    expect(formatRelativeTime(now - 5 * MIN, now)).toBe('5 minutes ago')
+    expect(formatRelativeTime(now - HOUR, now)).toBe('1 hour ago')
+    expect(formatRelativeTime(now - 3 * HOUR, now)).toBe('3 hours ago')
+    expect(formatRelativeTime(now - DAY, now)).toBe('Yesterday')
+    expect(formatRelativeTime(now - 5 * DAY, now)).toBe('5 days ago')
+  })
+
+  it('ja', () => {
+    setLocale('ja')
+    expect(formatRelativeTime(now - 20_000, now)).toBe('たった今')
+    expect(formatRelativeTime(now - 5 * MIN, now)).toBe('5分前')
+    expect(formatRelativeTime(now - 3 * HOUR, now)).toBe('3時間前')
+    expect(formatRelativeTime(now - DAY, now)).toBe('昨日')
+    expect(formatRelativeTime(now - 5 * DAY, now)).toBe('5日前')
+  })
+
+  it('同一天跨过零点仍按分钟/小时显示，不误判为昨天', () => {
+    setLocale('zh-CN')
+    const midnight = new Date(2026, 9, 21, 0, 20, 0).getTime()
+    expect(formatRelativeTime(midnight - 40 * MIN, midnight)).toBe('40 分钟前')
   })
 })
 

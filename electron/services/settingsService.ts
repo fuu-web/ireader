@@ -4,7 +4,13 @@
 import { getDatabase } from '../db/database'
 import { progressRepo } from '../db/repos/progressRepo'
 import { settingsRepo } from '../db/repos/settingsRepo'
-import { isUnstartedProgress, normalizeAiSettings, type Direction, type Settings } from '../../shared/types'
+import {
+  isUnstartedProgress,
+  normalizeAiSettings,
+  type Direction,
+  type LayoutPolicy,
+  type Settings,
+} from '../../shared/types'
 import * as logger from './logger'
 
 /**
@@ -25,10 +31,26 @@ function syncUnstartedDirection(direction: Direction): number {
   return changed
 }
 
+/**
+ * 事务内执行：把零进度书的策略对齐到新的默认策略。
+ * 与方向同步同口径——没真正开始读的书跟随全局；读到一半的书一律不动。
+ */
+function syncUnstartedLayoutPolicy(policy: LayoutPolicy): number {
+  let changed = 0
+  for (const row of progressRepo.listForDirectionSync()) {
+    if (!isUnstartedProgress(row.page, row.percentage)) continue
+    const current = row.layout_policy === 'auto' ? 'auto' : 'manual'
+    if (current === policy) continue
+    progressRepo.updateLayoutPolicy(row.book_id, policy)
+    changed++
+  }
+  return changed
+}
+
 export const settingsService = {
   /**
-   * 合并写入设置；若默认阅读方向实际变化，同事务内同步所有零进度书的方向。
-   * 两步必须原子：否则会出现「设置已生效、零进度书仍用旧方向」的中间态。
+   * 合并写入设置；若默认阅读方向或默认策略实际变化，同事务内同步所有零进度书。
+   * 两步必须原子：否则会出现「设置已生效、零进度书仍用旧配置」的中间态。
    * @param partial 本次要修改的设置字段
    */
   patch(partial: Partial<Settings>): Settings {
@@ -39,12 +61,17 @@ export const settingsService = {
       const prev = settingsRepo.getAll()
       const next = settingsRepo.patch(p)
       const directionChanged = next.defaultDirection !== prev.defaultDirection
-      const synced = directionChanged ? syncUnstartedDirection(next.defaultDirection) : 0
-      return { next, directionChanged, synced }
+      const policyChanged = next.defaultLayoutPolicy !== prev.defaultLayoutPolicy
+      const syncedDirection = directionChanged ? syncUnstartedDirection(next.defaultDirection) : 0
+      const syncedPolicy = policyChanged ? syncUnstartedLayoutPolicy(next.defaultLayoutPolicy) : 0
+      return { next, directionChanged, policyChanged, syncedDirection, syncedPolicy }
     })
-    const { next, directionChanged, synced } = run(normalized)
+    const { next, directionChanged, policyChanged, syncedDirection, syncedPolicy } = run(normalized)
     if (directionChanged) {
-      logger.info(`[settings] 默认阅读方向 → ${next.defaultDirection}，同步零进度书 ${synced} 本`)
+      logger.info(`[settings] 默认阅读方向 → ${next.defaultDirection}，同步零进度书 ${syncedDirection} 本`)
+    }
+    if (policyChanged) {
+      logger.info(`[settings] 默认方向策略 → ${next.defaultLayoutPolicy}，同步零进度书 ${syncedPolicy} 本`)
     }
     return next
   },

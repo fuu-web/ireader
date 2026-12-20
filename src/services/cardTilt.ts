@@ -37,6 +37,12 @@ export interface CardTilt {
 export interface CardTiltOptions {
   /** 最大倾角（deg），默认 6 */
   maxDeg?: number
+  /**
+   * 阻尼系数（0~1，默认 0 = 直连指针）。
+   * 直连跟手最准但「轻」；给大卡（合集卡那种面积）加 0.2~0.3 的阻尼会更有实体感。
+   * 小卡片不要加：面积小、位移少，加了只会显得迟钝。
+   */
+  damping?: number
 }
 
 export interface CardTiltHandle {
@@ -46,6 +52,46 @@ export interface CardTiltHandle {
 
 /** 默认最大倾角：6° 在 160×230 的卡片上边缘位移约 12px，再大标题会明显发虚 */
 const DEFAULT_MAX_DEG = 6
+
+/**
+ * 全局滚动版本号：滚动会让 getBoundingClientRect 的 left/top 过期，
+ * 而 offsetWidth/offsetHeight 不会变，旧实现因此拿旧基准算倾角（指针在左半边、卡片朝右倾）。
+ * 用一个全局监听 + 版本号，避免每张卡各挂一个 scroll 监听。
+ */
+let scrollVersion = 0
+let scrollBound = false
+
+function bindScrollWatcher(): void {
+  if (scrollBound) return
+  window.addEventListener('scroll', () => (scrollVersion += 1), { passive: true, capture: true })
+  scrollBound = true
+}
+
+/**
+ * 窗口失焦回调共享表：每张卡各挂一个 window blur 监听会随卡片数线性增长，
+ * 而这类回调的语义本来就是全局的。
+ */
+const blurHandlers = new Set<() => void>()
+let blurBound = false
+
+function fireBlur(): void {
+  // 复制后再遍历：回调里可能触发 detach 改动集合
+  for (const handler of [...blurHandlers]) handler()
+}
+
+function registerBlur(handler: () => void): void {
+  blurHandlers.add(handler)
+  if (blurBound) return
+  window.addEventListener('blur', fireBlur)
+  blurBound = true
+}
+
+function unregisterBlur(handler: () => void): void {
+  blurHandlers.delete(handler)
+  if (blurHandlers.size > 0 || !blurBound) return
+  window.removeEventListener('blur', fireBlur)
+  blurBound = false
+}
 
 /** 把比例收敛到 0~1 */
 function clamp01(value: number): number {
@@ -101,6 +147,7 @@ function shouldEnableTilt(): boolean {
  */
 export function attachCardTilt(el: HTMLElement, options: CardTiltOptions = {}): CardTiltHandle {
   const maxDeg = options.maxDeg ?? DEFAULT_MAX_DEG
+  const damping = clamp01(options.damping ?? 0)
   const noop: CardTiltHandle = { detach: () => undefined }
   if (!shouldEnableTilt()) return noop
 
@@ -111,27 +158,81 @@ export function attachCardTilt(el: HTMLElement, options: CardTiltOptions = {}): 
   let pointerX = 0
   let pointerY = 0
   let frame = 0
+  /** 上次读取的滚动版本：与全局版本不一致说明卡片在视口里的位置变了，基准必须重测 */
+  let seenScrollVersion = -1
+  /** 指针速度调制：快速划过时压低倾角，避免「被扇一下」的观感 */
+  let lastPointerX = 0
+  let lastPointerY = 0
+  let lastPointerAt = 0
+  /** 阻尼状态（damping > 0 时逐帧逼近目标角度） */
+  let dampedX = 0
+  let dampedY = 0
 
-  /** 重测基准矩形：rotate 会改变 getBoundingClientRect 的 left/top，故只在布局变化时调用 */
+  bindScrollWatcher()
+
+  /** 重测基准矩形：rotate 会改变 getBoundingClientRect 的 left/top，故只在布局或滚动变化时调用 */
   function remeasure(): void {
     const box = el.getBoundingClientRect()
     rect = { left: box.left, top: box.top, width: box.width, height: box.height }
     layoutWidth = el.offsetWidth
     layoutHeight = el.offsetHeight
+    seenScrollVersion = scrollVersion
+  }
+
+  /**
+   * 速度衰减：慢速探索时给满倾角，快速划过时压到 40%。
+   * 按 px/ms 线性插值，0.3 以下视为慢速，1.5 以上视为快速。
+   */
+  function speedAttenuation(now: number, x: number, y: number): number {
+    if (lastPointerAt === 0) {
+      lastPointerX = x
+      lastPointerY = y
+      lastPointerAt = now
+      return 1
+    }
+    const dt = Math.max(8, now - lastPointerAt)
+    const distance = Math.hypot(x - lastPointerX, y - lastPointerY)
+    lastPointerX = x
+    lastPointerY = y
+    lastPointerAt = now
+    const speed = distance / dt
+    return Math.min(1, Math.max(0.4, 1 - (speed - 0.3) / 2))
+  }
+
+  function writeFrame(rotateX: number, rotateY: number, glareX: number, glareY: number, ox: number, oy: number): void {
+    el.style.setProperty('--tilt-x', `${rotateX.toFixed(2)}deg`)
+    el.style.setProperty('--tilt-y', `${rotateY.toFixed(2)}deg`)
+    el.style.setProperty('--glare-x', `${glareX.toFixed(1)}%`)
+    el.style.setProperty('--glare-y', `${glareY.toFixed(1)}%`)
+    // 无量纲偏移：视差层在 CSS 侧各自乘 px 系数（合集卡封面媒体 / 纸页缘消费）
+    el.style.setProperty('--par-x', ox.toFixed(3))
+    el.style.setProperty('--par-y', oy.toFixed(3))
   }
 
   /** 写入一帧倾斜：只在指针仍在卡片内时写，越界帧交给 pointerleave 复位 */
   function applyFrame(): void {
     frame = 0
-    const tilt = computeCardTilt({ ...rect, clientX: pointerX, clientY: pointerY }, maxDeg)
+    const scale = speedAttenuation(performance.now(), pointerX, pointerY)
+    const tilt = computeCardTilt({ ...rect, clientX: pointerX, clientY: pointerY }, maxDeg * scale)
     if (!tilt.inside) return
-    el.style.setProperty('--tilt-x', `${tilt.rotateX.toFixed(2)}deg`)
-    el.style.setProperty('--tilt-y', `${tilt.rotateY.toFixed(2)}deg`)
-    el.style.setProperty('--glare-x', `${tilt.glareX.toFixed(1)}%`)
-    el.style.setProperty('--glare-y', `${tilt.glareY.toFixed(1)}%`)
-    // 无量纲偏移：视差层在 CSS 侧各自乘 px 系数（合集卡封面媒体 / 纸页缘消费）
-    el.style.setProperty('--par-x', tilt.offsetX.toFixed(3))
-    el.style.setProperty('--par-y', tilt.offsetY.toFixed(3))
+
+    if (damping <= 0) {
+      dampedX = tilt.rotateX
+      dampedY = tilt.rotateY
+      writeFrame(tilt.rotateX, tilt.rotateY, tilt.glareX, tilt.glareY, tilt.offsetX, tilt.offsetY)
+      return
+    }
+
+    // 阻尼：逐帧逼近目标角，收敛后停帧（不收敛就继续，否则会停在半路）
+    dampedX += (tilt.rotateX - dampedX) * damping
+    dampedY += (tilt.rotateY - dampedY) * damping
+    const settled = Math.abs(tilt.rotateX - dampedX) < 0.05 && Math.abs(tilt.rotateY - dampedY) < 0.05
+    if (settled) {
+      dampedX = tilt.rotateX
+      dampedY = tilt.rotateY
+    }
+    writeFrame(dampedX, dampedY, tilt.glareX, tilt.glareY, tilt.offsetX, tilt.offsetY)
+    if (!settled && !frame) frame = requestAnimationFrame(applyFrame)
   }
 
   /** 复位：取消未执行的帧，移除内联变量让样式表默认值（0deg / 50%）接管，由 CSS 缓出回正 */
@@ -140,6 +241,9 @@ export function attachCardTilt(el: HTMLElement, options: CardTiltOptions = {}): 
       cancelAnimationFrame(frame)
       frame = 0
     }
+    dampedX = 0
+    dampedY = 0
+    lastPointerAt = 0
     el.classList.remove('is-tilting')
     el.style.removeProperty('--tilt-x')
     el.style.removeProperty('--tilt-y')
@@ -157,6 +261,7 @@ export function attachCardTilt(el: HTMLElement, options: CardTiltOptions = {}): 
     // 进入即按当前指针位置算一帧，避免「进入后不动」时卡片不自正
     pointerX = event.clientX
     pointerY = event.clientY
+    lastPointerAt = 0
     if (!frame) frame = requestAnimationFrame(applyFrame)
   }
 
@@ -164,8 +269,11 @@ export function attachCardTilt(el: HTMLElement, options: CardTiltOptions = {}): 
     if (event.pointerType === 'touch') return
     pointerX = event.clientX
     pointerY = event.clientY
-    // 窗口缩放 / 布局变化时刷新基准；逐帧重测会读到自身 rotate 后的矩形形成自激抖动
-    if (el.offsetWidth !== layoutWidth || el.offsetHeight !== layoutHeight) remeasure()
+    // 滚动过、或布局尺寸变化 → 基准矩形已过期。
+    // 逐帧重测会读到自身 rotate 后的矩形形成自激抖动，所以只在必要时测
+    if (seenScrollVersion !== scrollVersion || el.offsetWidth !== layoutWidth || el.offsetHeight !== layoutHeight) {
+      remeasure()
+    }
     if (!frame) frame = requestAnimationFrame(applyFrame)
   }
 
@@ -173,8 +281,8 @@ export function attachCardTilt(el: HTMLElement, options: CardTiltOptions = {}): 
   el.addEventListener('pointermove', onMove)
   el.addEventListener('pointerleave', reset)
   el.addEventListener('pointercancel', reset)
-  // 切走应用时复位，避免回到窗口时卡片停在倾斜态
-  window.addEventListener('blur', reset)
+  // 切走应用时复位，避免回到窗口时卡片停在倾斜态；回调全局共享，不随卡片数增长
+  registerBlur(reset)
 
   return {
     detach() {
@@ -182,7 +290,7 @@ export function attachCardTilt(el: HTMLElement, options: CardTiltOptions = {}): 
       el.removeEventListener('pointermove', onMove)
       el.removeEventListener('pointerleave', reset)
       el.removeEventListener('pointercancel', reset)
-      window.removeEventListener('blur', reset)
+      unregisterBlur(reset)
       reset()
     },
   }

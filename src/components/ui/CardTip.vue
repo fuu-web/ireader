@@ -15,6 +15,7 @@
     </Transition>
   </Teleport>
 </template>
+
 <script setup lang="ts">
 // 悬停提示框（书卡 / 阅读器工具栏共用）：Teleport 到 body 用 fixed 定位，脱离 .tilt-card 的 3D 变换层，
 // 避免卡片倾斜时整层重采样导致的小字号发虚
@@ -142,12 +143,10 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 40;
   box-sizing: border-box;
-  /* [改动] 内边距 6/11、圆角 11px */
   padding: 6px 11px;
   border: 1px solid var(--tip-border);
   border-radius: 11px;
   background: var(--tip-bg);
-  /* [新增] backdrop-filter（含 -webkit-） */
   -webkit-backdrop-filter: blur(18px) saturate(180%);
   backdrop-filter: blur(18px) saturate(180%);
   color: var(--tip-text);
@@ -176,7 +175,6 @@ onBeforeUnmount(() => {
 /* 进度行：比书名低一档，等宽数字避免百分比变化时抖动 */
 .app-tip-meta {
   font-size: 11.5px;
-  /* [改动] 副标题 500 字重 + 0.82 透明度 */
   font-weight: 500;
   opacity: 0.82;
   font-variant-numeric: tabular-nums;
@@ -213,4 +211,5 @@ onBeforeUnmount(() => {
   .app-tip--above.card-tip-enter-from {
     transform: none;
   }
-}</style>
+}
+</style>

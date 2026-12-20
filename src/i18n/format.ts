@@ -61,6 +61,22 @@ export function formatRelativeDay(ts: number, now = Date.now()): string {
   }).format(target)
 }
 
+/** 相对时间文案（最近阅读等场景）：'刚刚' / 'N 分钟前' / 'N 小时前' / '昨天' / 'N 天前' / 日期 */
+export function formatRelativeTime(ts: number, now = Date.now()): string {
+  const diff = Math.max(0, now - ts)
+  const minutes = Math.floor(diff / 60_000)
+  if (minutes < 1) return t('format.relative.justNow')
+  if (minutes < 60) return tp('format.relative.minutesAgo', minutes)
+  const startOfToday = new Date(now)
+  startOfToday.setHours(0, 0, 0, 0)
+  const target = new Date(ts)
+  target.setHours(0, 0, 0, 0)
+  const diffDays = Math.round((startOfToday.getTime() - target.getTime()) / 86_400_000)
+  // 只在自然日「今天」内显示小时；昨天 / 更早沿用日期口径（昨天 / N 天前 / 日期）
+  if (diffDays <= 0) return tp('format.relative.hoursAgo', Math.floor(minutes / 60))
+  return formatRelativeDay(ts, now)
+}
+
 /** 星期：zh '周一' / en 'Mon' / ja '月' */
 export function formatWeekday(date: Date): string {
   return cached(weekdayFormatters, appLocale.value, { weekday: 'short' }).format(date)

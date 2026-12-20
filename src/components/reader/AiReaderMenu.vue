@@ -27,6 +27,16 @@
     <!-- 动作下拉：Teleport 到 body，fixed 定位不受顶栏毛玻璃包含块影响 -->
     <Teleport to="body">
       <div v-if="menuOpen" class="ai-menu-pop" role="menu" :style="popStyle">
+        <!-- 整页翻译：一页七八个气泡时，逐框点选打断太多，这里一次搞定。
+             文字型 EPUB 不走图片管线，传 pageTranslate=false 时整项不出现 -->
+        <template v-if="!hidePageTranslate">
+          <button
+            role="menuitem"
+            :disabled="!ready || pageBusy"
+            @click="pick('translatePage')"
+          >{{ pageBusy ? t('ai.menu.translatingPage') : t('ai.menu.translatePage') }}</button>
+          <div class="ai-menu-sep" role="separator"></div>
+        </template>
         <button
           role="menuitem"
           :disabled="!hasRecords || hiddenAll"
@@ -63,11 +73,20 @@ defineProps<{
   hasRecords: boolean
   /** 全部隐藏中：「全部隐藏」置灰 */
   hiddenAll: boolean
+  /** 整页翻译进行中：菜单项显示进行中并禁用 */
+  pageBusy: boolean
+  /**
+   * 隐藏「整页翻译」项（文字型 EPUB 用）。
+   * 必须写成「隐藏开关」而不是「启用开关」：Vue 对 Boolean 类型的 prop 会在缺省时强制转成 false，
+   * 正向开关不传就等于关闭，菜单项永远不会出现（这个坑已经踩过一次）。
+   */
+  hidePageTranslate?: boolean
 }>()
 
 const emit = defineEmits<{
   /** 点主按钮：视图据此决定「提示未启用」还是进 / 退选词 */
   toggle: []
+  translatePage: []
   hideAll: []
   collapseAll: []
   expandAll: []
@@ -133,9 +152,10 @@ function onMenuKeydown(e: KeyboardEvent): void {
   closeMenu()
 }
 
-function pick(action: 'hideAll' | 'collapseAll' | 'expandAll'): void {
+function pick(action: 'translatePage' | 'hideAll' | 'collapseAll' | 'expandAll'): void {
   closeMenu()
-  if (action === 'hideAll') emit('hideAll')
+  if (action === 'translatePage') emit('translatePage')
+  else if (action === 'hideAll') emit('hideAll')
   else if (action === 'collapseAll') emit('collapseAll')
   else emit('expandAll')
 }
@@ -220,6 +240,13 @@ defineExpose({ closeMenu })
   border-radius: 10px;
   background: var(--surface);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.ai-menu-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: currentColor;
+  opacity: 0.14;
 }
 
 .ai-menu-pop button {

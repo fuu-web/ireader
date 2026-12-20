@@ -4,6 +4,8 @@
 
 import { AI_PROTOCOLS } from '../../shared/types'
 import type {
+  AiPageTranslatePayload,
+  AiPageTranslateResult,
   AiProtocol,
   AiProviderConfig,
   AiRect,
@@ -15,7 +17,14 @@ import type {
 } from '../../shared/types'
 import { aiTranslationsRepo } from '../db/repos/aiTranslationsRepo'
 import { settingsRepo } from '../db/repos/settingsRepo'
-import { buildTranslatePrompt, extractReply, clampFontRatio, MAX_TEXT_LEN } from './aiReply'
+import {
+  buildPageTranslatePrompt,
+  buildTranslatePrompt,
+  extractPageReply,
+  extractReply,
+  clampFontRatio,
+  MAX_TEXT_LEN,
+} from './aiReply'
 import {
   buildChatRequest,
   describeChatResponse,
@@ -164,8 +173,9 @@ export const aiService = {
     if (image.length > MAX_IMAGE_BASE64_LEN) invalid('imageBase64 超出长度上限')
 
     const bookTitle = (typeof p.bookTitle === 'string' ? p.bookTitle : '').slice(0, 200)
-    const targetLang = settingsRepo.getAll().ai.targetLang
-    const prompt = buildTranslatePrompt({ bookTitle, targetLang })
+    const ai = settingsRepo.getAll().ai
+    const targetLang = ai.targetLang
+    const prompt = buildTranslatePrompt({ bookTitle, targetLang, template: ai.prompts.translate })
 
     const startedAt = Date.now()
     const json = await requestChat(
@@ -192,6 +202,52 @@ export const aiService = {
       `[ai] 翻译完成 model=${provider.model} page=${p.page} chars=${result.text.length} ratio=${result.fontRatio} ${Date.now() - startedAt}ms`
     )
     return result
+  },
+
+  /**
+   * 整页批量翻译：一次请求拿到「多处文字 + 各自位置」，替代逐框点选。
+   * 与 translate 的区别只在提示词与响应形态；校验口径完全一致。
+   */
+  async translatePage(payload: AiPageTranslatePayload): Promise<AiPageTranslateResult> {
+    const provider = activeProvider()
+    const p = (payload && typeof payload === 'object' ? payload : {}) as Partial<AiPageTranslatePayload>
+
+    if (!isPositiveInt(p.bookId) || !libraryService.getById(p.bookId)) {
+      throw { code: 'FILE_NOT_FOUND', message: 'book not found' }
+    }
+    if (!isPositiveInt(p.page)) invalid('page 必须是正整数')
+    const image = typeof p.imageBase64 === 'string' ? p.imageBase64 : ''
+    if (!image) invalid('imageBase64 不能为空')
+    if (image.length > MAX_IMAGE_BASE64_LEN) invalid('imageBase64 超出长度上限')
+
+    const bookTitle = (typeof p.bookTitle === 'string' ? p.bookTitle : '').slice(0, 200)
+    const ai = settingsRepo.getAll().ai
+    const targetLang = ai.targetLang
+    const prompt = buildPageTranslatePrompt({ bookTitle, targetLang, template: ai.prompts.page })
+
+    const startedAt = Date.now()
+    const json = await requestChat(
+      provider,
+      [
+        { type: 'text', text: prompt },
+        { type: 'image', base64: image },
+      ],
+      REQUEST_TIMEOUT_MS
+    )
+    const replyText = extractReplyText(provider.protocol, json)
+    const blocks = extractPageReply(replyText)
+    if (blocks.length === 0) {
+      // 空结果要能区分「整页确实没字」和「模型没按格式回」——只记日志，不向用户报错
+      const head = replyText.slice(0, 200).replace(/\s+/g, ' ')
+      logger.warn(
+        `[ai] 整页翻译无有效块 model=${provider.model} page=${p.page} chars=${replyText.length} head=${head}`
+      )
+    } else {
+      logger.info(
+        `[ai] 整页翻译完成 model=${provider.model} page=${p.page} blocks=${blocks.length} ${Date.now() - startedAt}ms`
+      )
+    }
+    return { blocks }
   },
 
   /** 测试连接：最小文本请求，返回模型名与往返耗时 */

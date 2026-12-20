@@ -3,6 +3,7 @@ import type { Book, Collection } from '../../shared/types'
 import {
   compareTitles,
   filterCollectionsByKeyword,
+  filterLibraryBySpace,
   sortBooks,
   sortCollections,
   titleCollator,
@@ -19,15 +20,18 @@ function book(overrides: Partial<Book> & Pick<Book, 'id' | 'title'>): Book {
     addedAt: 0,
     lastOpenedAt: null,
     collectionId: null,
-    author: null,  // [改动] 夹具补 author
+    spaceId: null,
+    author: null,
+    series: null,
+    volume: null,
     missing: false,
     progress: null,
     ...overrides,
   }
 }
 
-function collection(id: number, title: string, createdAt: number): Collection {
-  return { id, title, createdAt }
+function collection(id: number, title: string, createdAt: number, spaceId: number | null = null): Collection {
+  return { id, title, createdAt, spaceId }
 }
 
 const titles = (list: readonly { title: string }[]) => list.map((item) => item.title)
@@ -63,29 +67,16 @@ describe('sortBooks - 添加时间', () => {
   it('降序按添加时间从晚到早', () => {
     expect(ids(sortBooks(books, 'addedAt', 'desc'))).toEqual([1, 3, 2])
   })
-})
 
-describe('sortBooks - 最近阅读', () => {
-  const books = [
-    book({ id: 1, title: '未读', lastOpenedAt: null }),
-    book({ id: 2, title: '最近 200', lastOpenedAt: 200 }),
-    book({ id: 3, title: '最近 100', lastOpenedAt: 100 }),
-  ]
-
-  it('升序时未读（null 视为 0）排最前', () => {
-    expect(titles(sortBooks(books, 'lastOpenedAt', 'asc'))).toEqual([
-      '未读',
-      '最近 100',
-      '最近 200',
-    ])
-  })
-
-  it('降序时未读（null 视为 0）排最后', () => {
-    expect(titles(sortBooks(books, 'lastOpenedAt', 'desc'))).toEqual([
-      '最近 200',
-      '最近 100',
-      '未读',
-    ])
+  it('排序完全不受最近打开时间影响——这是返回定位能钉住的前提', () => {
+    const list = [
+      book({ id: 1, title: 'A', addedAt: 300, lastOpenedAt: 100 }),
+      book({ id: 2, title: 'B', addedAt: 100, lastOpenedAt: 999999 }),
+    ]
+    // 无论升序降序，最近打开时间都不参与比较
+    expect(ids(sortBooks(list, 'addedAt', 'asc'))).toEqual([2, 1])
+    expect(ids(sortBooks(list, 'addedAt', 'desc'))).toEqual([1, 2])
+    expect(ids(sortBooks(list, 'title', 'asc'))).toEqual([1, 2])
   })
 })
 
@@ -93,11 +84,11 @@ describe('sortCollections - 书名', () => {
   const collections = [collection(1, '伽马', 1), collection(2, '阿尔法', 2)]
 
   it('升序按中文拼音排列', () => {
-    expect(titles(sortCollections(collections, [], 'title', 'asc'))).toEqual(['阿尔法', '伽马'])
+    expect(titles(sortCollections(collections, 'title', 'asc'))).toEqual(['阿尔法', '伽马'])
   })
 
   it('降序为升序的逆序', () => {
-    expect(titles(sortCollections(collections, [], 'title', 'desc'))).toEqual(['伽马', '阿尔法'])
+    expect(titles(sortCollections(collections, 'title', 'desc'))).toEqual(['伽马', '阿尔法'])
   })
 })
 
@@ -109,47 +100,11 @@ describe('sortCollections - 添加时间（创建时间）', () => {
   ]
 
   it('升序按创建时间从早到晚', () => {
-    expect(ids(sortCollections(collections, [], 'addedAt', 'asc'))).toEqual([2, 3, 1])
+    expect(ids(sortCollections(collections, 'addedAt', 'asc'))).toEqual([2, 3, 1])
   })
 
   it('降序按创建时间从晚到早', () => {
-    expect(ids(sortCollections(collections, [], 'addedAt', 'desc'))).toEqual([1, 3, 2])
-  })
-})
-
-describe('sortCollections - 最近阅读（集内最大值）', () => {
-  const collections = [collection(1, '合集甲', 0), collection(2, '合集乙', 0)]
-  const books = [
-    book({ id: 1, title: 'a', collectionId: 1, lastOpenedAt: 100 }),
-    book({ id: 2, title: 'b', collectionId: 1, lastOpenedAt: 500 }),
-    book({ id: 3, title: 'c', collectionId: 2, lastOpenedAt: 300 }),
-    // 未分组书的阅读时间不参与任何合集派生
-    book({ id: 4, title: 'd', collectionId: null, lastOpenedAt: 900 }),
-  ]
-
-  it('取集内最新阅读时间，不累加也不受未分组书影响', () => {
-    expect(ids(sortCollections(collections, books, 'lastOpenedAt', 'desc'))).toEqual([1, 2])
-    expect(ids(sortCollections(collections, books, 'lastOpenedAt', 'asc'))).toEqual([2, 1])
-  })
-})
-
-describe('sortCollections - 边界', () => {
-  const collections = [
-    collection(1, '有阅读', 0),
-    collection(2, '空合集', 0),
-    collection(3, '从未阅读', 0),
-  ]
-  const books = [
-    book({ id: 1, title: 'a', collectionId: 1, lastOpenedAt: 100 }),
-    book({ id: 2, title: 'b', collectionId: 3, lastOpenedAt: null }),
-  ]
-
-  it('降序时空合集与从未阅读合集排最后，并保持入参顺序', () => {
-    expect(ids(sortCollections(collections, books, 'lastOpenedAt', 'desc'))).toEqual([1, 2, 3])
-  })
-
-  it('升序时空合集与从未阅读合集排最前', () => {
-    expect(ids(sortCollections(collections, books, 'lastOpenedAt', 'asc'))).toEqual([2, 3, 1])
+    expect(ids(sortCollections(collections, 'addedAt', 'desc'))).toEqual([1, 3, 2])
   })
 })
 
@@ -174,12 +129,12 @@ describe('排序不修改入参且同值稳定', () => {
     expect(ids(sortBooks(books, 'addedAt', 'desc'))).toEqual([1, 2, 3])
 
     const collections = [collection(1, '甲', 100), collection(2, '乙', 100)]
-    expect(ids(sortCollections(collections, [], 'addedAt', 'asc'))).toEqual([1, 2])
+    expect(ids(sortCollections(collections, 'addedAt', 'asc'))).toEqual([1, 2])
   })
 
   it('合集排序不修改入参', () => {
     const collections = [collection(1, '乙', 100), collection(2, '甲', 200)]
-    const sorted = sortCollections(collections, [], 'addedAt', 'desc')
+    const sorted = sortCollections(collections, 'addedAt', 'desc')
     expect(sorted).not.toBe(collections)
     expect(ids(collections)).toEqual([1, 2])
   })
@@ -228,14 +183,14 @@ describe('sortBooks / sortCollections - 按界面语言排序', () => {
       collection(2, 'alpha', 2),
       collection(3, 'Gamma', 3),
     ]
-    expect(titles(sortCollections(collections, [], 'title', 'asc', 'en'))).toEqual([
+    expect(titles(sortCollections(collections, 'title', 'asc', 'en'))).toEqual([
       'alpha',
       'beta',
       'Gamma',
     ])
   })
 
-  it('不传语言时保持中文默认行为（与既有用例一致）', () => {
+  it('不传语言时保持中文默认行为', () => {
     const books = [book({ id: 1, title: '贝塔' }), book({ id: 2, title: '阿尔法' })]
     expect(titles(sortBooks(books, 'title', 'asc'))).toEqual(['阿尔法', '贝塔'])
   })
@@ -272,5 +227,56 @@ describe('filterCollectionsByKeyword', () => {
     const result = filterCollectionsByKeyword(collections, books, '')
     expect(result).not.toBe(collections)
     expect(ids(collections)).toEqual([1, 2])
+  })
+})
+
+describe('filterLibraryBySpace - 空间范围筛选', () => {
+  const collections = [
+    collection(1, '空间 1 的合集', 1, 1),
+    collection(2, '未分空间合集', 2, null),
+    collection(3, '空间 2 的合集', 3, 2),
+  ]
+  const books = [
+    book({ id: 10, title: '空间1独立书', spaceId: 1 }),
+    book({ id: 11, title: '空间2独立书', spaceId: 2 }),
+    book({ id: 12, title: '未归属独立书', spaceId: null }),
+    // 合集成员：自身 spaceId 恒为 null，可见性跟随所属合集
+    book({ id: 20, title: '合集1成员', collectionId: 1, spaceId: null }),
+    book({ id: 21, title: '合集2成员', collectionId: 2, spaceId: null }),
+    book({ id: 22, title: '合集3成员', collectionId: 3, spaceId: null }),
+    // 脏数据：成员误带直接 spaceId 也必须跟随合集，不能因此漏进别的空间
+    book({ id: 23, title: '合集2成员脏归属', collectionId: 2, spaceId: 1 }),
+  ]
+
+  it('null = 全部文件：返回全量副本', () => {
+    const result = filterLibraryBySpace(books, collections, null)
+    expect(ids(result.books)).toEqual(ids(books))
+    expect(ids(result.collections)).toEqual(ids(collections))
+    expect(result.books).not.toBe(books)
+  })
+
+  it('自定义空间只含自己的合集、独立文件及合集成员', () => {
+    const s1 = filterLibraryBySpace(books, collections, 1)
+    expect(ids(s1.collections)).toEqual([1])
+    expect(ids(s1.books)).toEqual([10, 20])
+    const s2 = filterLibraryBySpace(books, collections, 2)
+    expect(ids(s2.collections)).toEqual([3])
+    expect(ids(s2.books)).toEqual([11, 22])
+  })
+
+  it('空空间返回空结果', () => {
+    const empty = filterLibraryBySpace(books, collections, 99)
+    expect(empty.books).toEqual([])
+    expect(empty.collections).toEqual([])
+  })
+
+  it('合集重新分配空间后，成员即时跟随', () => {
+    const reassigned = collections.map((c) => (c.id === 1 ? { ...c, spaceId: 2 } : c))
+    const s1 = filterLibraryBySpace(books, reassigned, 1)
+    const s2 = filterLibraryBySpace(books, reassigned, 2)
+    expect(s1.collections).toEqual([])
+    expect(ids(s1.books)).toEqual([10])
+    expect(ids(s2.collections)).toEqual([1, 3])
+    expect(ids(s2.books)).toEqual([11, 20, 22])
   })
 })

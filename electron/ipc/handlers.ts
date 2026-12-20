@@ -1,11 +1,19 @@
 // IPC 通道集中注册
 // 对应设计文档 §6.2 / §6.3
 
-import { BrowserWindow, dialog, ipcMain, screen, shell, type IpcMainInvokeEvent } from 'electron'
-import { libraryService } from '../services/libraryService'
+import { BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from 'electron'
+import { libraryService, startMissingScan } from '../services/libraryService'
+import {
+  addFolder as addWatchFolder,
+  listFolders as listWatchFolders,
+  registerImportedDirs,
+  removeFolder as removeWatchFolder,
+  rescanFolders as rescanWatchFolders,
+} from '../services/watchService'
 import { collectionsRepo, toCollection } from '../db/repos/collectionsRepo'
+import { spaceService } from '../services/spaceService'
+import { AI_PROMPT_MAX_LEN } from '../../shared/aiPrompts'
 import { getCoverUrl, saveCover, removeCover } from '../services/coverService'
-// [新增] 背景图服务
 import { saveBackground, clearBackgrounds } from '../services/backgroundService'
 import { computeShotSize } from '../services/captureShot'
 import * as logger from '../services/logger'
@@ -16,7 +24,9 @@ import { settingsService } from '../services/settingsService'
 import { statsService } from '../services/statsService'
 import { aiService } from '../services/aiService'
 import { updaterService } from '../services/updaterService'
-import { getBookFilesFilterName, getImagesFilterName } from '../services/appLocale'  // [改动] 过滤器名加图片
+import { getBookFilesFilterName, getImagesFilterName } from '../services/appLocale'
+import { epubPageMapInfoOf } from '../services/epubPageMap'
+import { aspectMapOf, saveRendererAspectMap } from '../services/pageAspect'
 import fs from 'node:fs'
 import {
   fail,
@@ -27,16 +37,21 @@ import {
   type AiProviderConfig,
   type AiSettings,
   type AiTargetLang,
+  type AiPageTranslatePayload,
   type AiTranslatePayload,
   type AiTranslationInput,
   type AppError,
   type CaptureRegionRect,
   type Direction,
+  type EpubPageMapInfo,
   type LibraryChangedPayload,
   type LibraryRemoveResult,
+  type ReaderOpenResult,
   type ReadingProgress,
   type Result,
   type Settings,
+  type SpaceAssignment,
+  type SpaceBatchAssignment,
 } from '../../shared/types'
 
 /** 统一包裹 handler：抹掉 IpcMainInvokeEvent 首参，捕获异常并转换为 Result<T> */
@@ -95,6 +110,22 @@ function assertAiPartial(raw: unknown): void {
   if (!Array.isArray(ai.providers)) {
     throw { code: 'INVALID_PARAMS', message: 'ai.providers 取值无效' } as AppError
   }
+  // 提示词覆盖项：可缺省（旧客户端 / 未传视为默认），传了必须是 null 或字符串且不超上限
+  if (ai.prompts !== undefined) {
+    if (!ai.prompts || typeof ai.prompts !== 'object') {
+      throw { code: 'INVALID_PARAMS', message: 'ai.prompts 取值无效' } as AppError
+    }
+    for (const key of ['translate', 'page'] as const) {
+      const value = (ai.prompts as Partial<Record<'translate' | 'page', unknown>>)[key]
+      if (value === undefined || value === null) continue
+      if (typeof value !== 'string') {
+        throw { code: 'INVALID_PARAMS', message: `ai.prompts.${key} 取值无效` } as AppError
+      }
+      if (value.length > AI_PROMPT_MAX_LEN) {
+        throw { code: 'INVALID_PARAMS', message: `ai.prompts.${key} 超出长度上限` } as AppError
+      }
+    }
+  }
   for (const item of ai.providers) {
     const p = (item && typeof item === 'object' ? item : {}) as Partial<AiProviderConfig>
     if (typeof p.baseUrl !== 'string' || !/^https?:\/\//.test(p.baseUrl)) {
@@ -117,6 +148,11 @@ function assertAiPartial(raw: unknown): void {
 }
 
 export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
+  // 缺书后台校验：启动后分批跑（不阻塞 IPC），发现缺失才发事件；渲染层合并刷新缺失徽章
+  startMissingScan((missingIds) => {
+    notifyLibraryChanged(getWin(), { type: 'missing', bookIds: missingIds })
+  })
+
   ipcMain.handle('dialog:pickBookFiles', async () => {
     const win = getWin()
     if (!win) return ok(null)
@@ -130,34 +166,116 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('dialog:pickFolder', async () => {
     const win = getWin()
     if (!win) return ok(null)
-    // 多选文件夹：一个文件夹 = 一本漫画，选择下载总目录即可一次导入其下每本  // [改动] 文件夹选择改多选
+    // 多选文件夹：一个文件夹 = 一本漫画，选择下载总目录即可一次导入其下每本
     const { canceled, filePaths } = await dialog.showOpenDialog(win, {
-      // [改动] 文件夹可多选（一个文件夹 = 一本）
       properties: ['openDirectory', 'multiSelections'],
     })
-    return ok(canceled || !filePaths.length ? null : filePaths)  // [改动] 返回全部路径
+    return ok(canceled || !filePaths.length ? null : filePaths)
   })
+
+  // —— 空间：名称/归属校验在 spaceService，成功后广播 spaceChanged 让渲染层刷新快照 ——
+  const notifySpaceChanged = () => notifyLibraryChanged(getWin(), { type: 'spaceChanged' })
+
+  ipcMain.handle('space:list', wrap(() => spaceService.list()))
+
+  ipcMain.handle(
+    'space:create',
+    wrap(({ title }: { title: string }) => {
+      const space = spaceService.create(title)
+      notifySpaceChanged()
+      return space
+    })
+  )
+
+  ipcMain.handle(
+    'space:rename',
+    wrap(({ id, title }: { id: number; title: string }) => {
+      const space = spaceService.rename(id, title)
+      notifySpaceChanged()
+      return space
+    })
+  )
+
+  ipcMain.handle(
+    'space:remove',
+    wrap(({ id }: { id: number }) => {
+      spaceService.remove(id)
+      notifySpaceChanged()
+    })
+  )
+
+  ipcMain.handle(
+    'space:assign',
+    wrap((assignment: SpaceAssignment) => {
+      spaceService.assign(assignment)
+      notifySpaceChanged()
+    })
+  )
+
+  ipcMain.handle(
+    'space:assignMany',
+    wrap((assignment: SpaceBatchAssignment) => {
+      spaceService.assignMany(assignment)
+      notifySpaceChanged()
+    })
+  )
 
   ipcMain.handle(
     'library:import',
-    wrapAsync(async (payload: { paths: string[]; collectionId?: number | null }) => {
-      const result = await libraryService.importPaths(payload.paths, payload.collectionId ?? null)
-      if (result.added.length) {
-        notifyLibraryChanged(
-          getWin(),
-          { type: 'added', bookIds: result.added.map((b) => b.id) }
+    wrapAsync(
+      async (payload: { paths: string[]; collectionId?: number | null; spaceId?: number | null }) => {
+        const result = await libraryService.importPaths(
+          payload.paths,
+          payload.collectionId ?? null,
+          payload.spaceId ?? null
         )
+        if (result.added.length) {
+          notifyLibraryChanged(
+            getWin(),
+            { type: 'added', bookIds: result.added.map((b) => b.id) }
+          )
+        }
+        // 选中的是「书库总文件夹」（里面是很多小文件夹/书文件）时自动登记静默；
+        // 直接装图片的单本文件夹不登记（watchService 内部判定）
+        registerImportedDirs(
+          payload.paths,
+          payload.collectionId ?? null,
+          payload.spaceId ?? null
+        )
+        return result
       }
-      return result
+    )
+  )
+
+  // —— 静默监视目录（设置 → 更多 → 静默） ——
+  ipcMain.handle('watch:list', wrap(() => listWatchFolders()))
+
+  ipcMain.handle(
+    'watch:add',
+    wrapAsync(async ({ path: inputPath }: { path: string }) => addWatchFolder(inputPath))
+  )
+
+  ipcMain.handle(
+    'watch:remove',
+    wrapAsync(async ({ id }: { id: number }) => {
+      await removeWatchFolder(id)
     })
+  )
+
+  ipcMain.handle(
+    'watch:rescan',
+    wrapAsync(async (payload: { id?: number } = {}) => rescanWatchFolders(payload?.id))
   )
 
   ipcMain.handle('library:list', wrap(() => libraryService.list()))
 
-  ipcMain.handle('collection:create', wrap((title: string) => {
+  ipcMain.handle('collection:create', wrap((title: string, spaceId: number | null = null) => {
     const trimmed = title.trim()
     if (!trimmed) throw { code: 'INVALID_PARAMS', message: '合集名不能为空' }
-    return toCollection(collectionsRepo.create(trimmed, Date.now()))
+    spaceService.validateSelection(spaceId)
+    const collection = toCollection(collectionsRepo.create(trimmed, Date.now(), null, spaceId))
+    if (spaceId !== null) notifySpaceChanged()
+    return collection
   }))
 
   ipcMain.handle('collection:list', wrap(() => collectionsRepo.list().map(toCollection)))
@@ -165,7 +283,8 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
   ipcMain.handle(
     'collection:remove',
     wrap(({ id }: { id: number }) => {
-      collectionsRepo.remove(id) // 成员书事务内移回未分组
+      collectionsRepo.remove(id) // 成员书事务内继承合集空间并移回未分组
+      notifySpaceChanged()
     })
   )
 
@@ -184,7 +303,7 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
   ipcMain.handle(
     'library:moveToCollection',
     wrap(({ bookIds, collectionId }: { bookIds: number[]; collectionId: number | null }) => {
-      libraryService.moveToCollection(bookIds, collectionId)
+      if (libraryService.moveToCollection(bookIds, collectionId)) notifySpaceChanged()
     })
   )
 
@@ -228,21 +347,68 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
     })
   )
 
+  // 打开书：EPUB 需先判定「图片逐页书 / 文字型」——paged 书回填虚拟页数，
+  // 渲染层据此决定走 canvas 逐页管线（与 CBZ 同构）还是 epub.js
   ipcMain.handle(
     'reader:open',
-    wrap(({ bookId }: { bookId: number }) => {
+    wrapAsync(async ({ bookId }: { bookId: number }): Promise<ReaderOpenResult> => {
       const book = libraryService.getById(bookId)
       if (!book) throw { code: 'FILE_NOT_FOUND', message: 'book not found' } as AppError
       if (!fs.existsSync(book.filePath)) {
         throw { code: 'FILE_NOT_FOUND', message: 'file missing on disk' } as AppError
       }
       libraryService.markOpened(bookId)
-      return {
+      const result: ReaderOpenResult = {
         format: book.format,
         fileUrl: `ireader://${book.format}/${bookId}`,
         numPages: book.totalPages,
         progress: book.progress,
       }
+      if (book.format === 'epub') {
+        // 页表缓存命中时这里只是一次 stat；未命中建表约 20–40ms（首开一次性成本）
+        const info = await epubPageMapInfoOf(book.filePath)
+        result.paged = info.paged
+        if (info.paged) result.numPages = info.pageCount
+      }
+      return result
+    })
+  )
+
+  // EPUB 形态判定（渲染层分流用）：paged=true ⇒ 图片逐页书
+  ipcMain.handle(
+    'reader:epubInfo',
+    wrapAsync(async ({ bookId }: { bookId: number }): Promise<EpubPageMapInfo> => {
+      const book = libraryService.getById(bookId)
+      if (!book) throw { code: 'FILE_NOT_FOUND', message: 'book not found' } as AppError
+      if (book.format !== 'epub') {
+        // 非 EPUB 没有形态之分：按「非逐页书」返回，渲染层据此走原路径
+        return { paged: false, pageCount: 0, docCount: 0 }
+      }
+      if (!fs.existsSync(book.filePath)) {
+        throw { code: 'FILE_NOT_FOUND', message: 'file missing on disk' } as AppError
+      }
+      return await epubPageMapInfoOf(book.filePath)
+    })
+  )
+
+  // 页型地图（量每页高宽比）：命中缓存时只是一次读库，未命中才读文件头
+  ipcMain.handle(
+    'reader:aspectMap',
+    wrapAsync(async ({ bookId }: { bookId: number }) => {
+      const book = libraryService.getById(bookId)
+      if (!book) throw { code: 'FILE_NOT_FOUND', message: 'book not found' } as AppError
+      return await aspectMapOf(book)
+    })
+  )
+
+  // PDF 页型由渲染层量完后回传（主进程没有 pdf.js 运行时）
+  ipcMain.handle(
+    'reader:saveAspectMap',
+    wrapAsync(async ({ bookId, ratios }: { bookId: number; ratios: number[] }) => {
+      const book = libraryService.getById(bookId)
+      if (!book) throw { code: 'FILE_NOT_FOUND', message: 'book not found' } as AppError
+      if (!Array.isArray(ratios)) return
+      await saveRendererAspectMap(book, ratios)
     })
   )
 
@@ -285,7 +451,6 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
 
   // 背景图：选图后复制进 userData/backgrounds 并返回文件名（设置落库由渲染层负责）
   ipcMain.handle(
-    // [新增] 背景图选择
     'background:choose',
     wrapAsync(async () => {
       const win = getWin()
@@ -303,7 +468,6 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
 
   // 恢复默认背景：删掉自定义图（设置里的 background 由渲染层置 null）
   ipcMain.handle(
-    // [新增] 恢复默认背景
     'background:reset',
     wrap(() => {
       clearBackgrounds()
@@ -325,6 +489,14 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
       ) {
         throw { code: 'INVALID_PARAMS', message: 'defaultDirection 取值无效' } as AppError
       }
+      // 策略白名单：脏值会让新书落到「既非自动也非手动」的未定义状态
+      if (
+        partial.defaultLayoutPolicy !== undefined &&
+        partial.defaultLayoutPolicy !== 'auto' &&
+        partial.defaultLayoutPolicy !== 'manual'
+      ) {
+        throw { code: 'INVALID_PARAMS', message: 'defaultLayoutPolicy 取值无效' } as AppError
+      }
       // AI 配置：形状非法直接拒收，合法则归一化（activeProviderId 悬空会回退为 null）
       if (partial.ai !== undefined) assertAiPartial(partial.ai)
       // 方向变更的零进度书同步在 service 内与设置写入同事务完成
@@ -334,6 +506,12 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
 
   // AI 框选翻译：translate / test 会外发请求（仅由用户动作触发），其余只读写本地库
   ipcMain.handle('ai:translate', wrapAsync((payload: AiTranslatePayload) => aiService.translate(payload)))
+
+  // 整页批量翻译：一次拿回「多处文字 + 各自位置」，替代逐框点选
+  ipcMain.handle(
+    'ai:translatePage',
+    wrapAsync((payload: AiPageTranslatePayload) => aiService.translatePage(payload))
+  )
 
   ipcMain.handle(
     'ai:test',
@@ -391,9 +569,37 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
   )
 
   // 全屏状态查询：渲染层启动时同步一次（窗口不存在按非全屏处理，不抛错）
+  // 页面缩放复位（清晰度兜底）：全屏切换后浏览器可能残留视觉缩放与旧尺寸栅格，
+  // 表现为整页内容被缩放后发虚。三步均为幂等操作，失败不影响阅读。
+  ipcMain.handle(
+    'window:resetPageScale',
+    wrap(() => {
+      const win = getWin()
+      if (!win || win.webContents.isDestroyed()) return
+      const contents = win.webContents
+      contents.setZoomFactor(1)
+      void contents.setVisualZoomLevelLimits(1, 1).catch(() => undefined)
+      contents.invalidate() // 请求整幅重绘：丢弃按旧尺寸栅格化的中间结果
+      logger.info(`[window] resetPageScale zoom=${contents.getZoomFactor()}`)
+    })
+  )
+
   ipcMain.handle(
     'window:getFullscreen',
     wrap(() => getWin()?.isFullScreen() ?? false)
+  )
+
+  // 原生窗口外观同步：标题栏 / 系统菜单 / 原生滚动条与页面主题一致（深色不再顶一条浅色标题栏）
+  ipcMain.handle(
+    'window:setTheme',
+    wrap(({ theme }: { theme: 'light' | 'dark' }) => {
+      if (theme !== 'light' && theme !== 'dark') {
+        throw { code: 'INVALID_PARAMS', message: 'theme 取值无效' }
+      }
+      nativeTheme.themeSource = theme
+      const win = getWin()
+      if (win) win.setBackgroundColor(theme === 'dark' ? '#0b0c0f' : '#f5f5f7')
+    })
   )
 
   ipcMain.handle(
@@ -443,7 +649,7 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
     'shell:openExternal',
     wrap(({ url }: { url: string }) => {
       // 白名单：只放行本项目 GitHub Releases 页，防渲染层被注入后借通道打开任意 URL
-      if (!url.startsWith('https://github.com/hi-done/ireader/releases')) {
+      if (!url.startsWith('https://github.com/fuu-web/ireader/releases')) {
         throw { code: 'INVALID_PARAMS', message: '不允许打开该链接' }
       }
       shell.openExternal(url)

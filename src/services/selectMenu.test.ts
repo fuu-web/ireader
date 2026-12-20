@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   clampMenuLeft,
+  edgeActiveIndex,
   initialActiveIndex,
+  isSelectable,
   moveActiveIndex,
+  moveActiveOption,
   resolveMenuPlacement,
   type SelectOption,
 } from './selectMenu'
@@ -60,6 +63,69 @@ describe('moveActiveIndex - 循环移动高亮', () => {
   it('空列表返回 -1', () => {
     expect(moveActiveIndex(0, 1, 0)).toBe(-1)
     expect(moveActiveIndex(-1, -1, 0)).toBe(-1)
+  })
+})
+
+// 缩放档位在 ttb 下除「适宽」外全禁用：导航与初始高亮都必须跳过它们
+const zoomOptions: SelectOption<string>[] = [
+  { value: 'smart', label: '智能分辨', disabled: true },
+  { value: 'fitWidth', label: '适宽' },
+  { value: 'fitHeight', label: '适高', disabled: true },
+  { value: 'original', label: '原尺寸', disabled: true },
+]
+
+describe('isSelectable / edgeActiveIndex - 禁用项边界', () => {
+  it('disabled 为真即不可选，缺省为可选', () => {
+    expect(isSelectable(zoomOptions[0])).toBe(false)
+    expect(isSelectable(zoomOptions[1])).toBe(true)
+    expect(isSelectable({ value: 'x', label: 'x' })).toBe(true)
+  })
+
+  it('首/末可选项都跳过禁用项', () => {
+    expect(edgeActiveIndex(zoomOptions, 'first')).toBe(1)
+    expect(edgeActiveIndex(zoomOptions, 'last')).toBe(1)
+  })
+
+  it('全部禁用时返回 -1', () => {
+    const allDisabled = zoomOptions.map((o) => ({ ...o, disabled: true }))
+    expect(edgeActiveIndex(allDisabled, 'first')).toBe(-1)
+    expect(edgeActiveIndex(allDisabled, 'last')).toBe(-1)
+  })
+})
+
+describe('initialActiveIndex - 选中项被禁用时回退首个可选项', () => {
+  it('当前值可选中 ⇒ 原位', () => {
+    expect(initialActiveIndex(zoomOptions, 'fitWidth')).toBe(1)
+  })
+
+  it('当前值被禁用（ttb 下的 smart）⇒ 回退到「适宽」', () => {
+    expect(initialActiveIndex(zoomOptions, 'smart')).toBe(1)
+  })
+})
+
+describe('moveActiveOption - 跳过禁用项', () => {
+  it('向下跳过禁用项落到「适宽」', () => {
+    expect(moveActiveOption(zoomOptions, -1, 1)).toBe(1)
+  })
+
+  it('在唯一可选项上向下/向上都停在原地（首尾回绕一圈仍是自己）', () => {
+    expect(moveActiveOption(zoomOptions, 1, 1)).toBe(1)
+    expect(moveActiveOption(zoomOptions, 1, -1)).toBe(1)
+  })
+
+  it('连续禁用项之间移动仍能找到可选项', () => {
+    const list: SelectOption<string>[] = [
+      { value: 'a', label: 'a', disabled: true },
+      { value: 'b', label: 'b', disabled: true },
+      { value: 'c', label: 'c' },
+      { value: 'd', label: 'd', disabled: true },
+    ]
+    expect(moveActiveOption(list, 2, 1)).toBe(2)
+    expect(moveActiveOption(list, -1, 1)).toBe(2)
+  })
+
+  it('空列表返回 -1', () => {
+    expect(moveActiveOption([], -1, 1)).toBe(-1)
   })
 })
 

@@ -6,6 +6,7 @@
     </header>
 
     <div class="groups">
+      <div class="ai-col">
       <!-- 总开关与译文语言 -->
       <section class="group">
         <div class="group-card">
@@ -97,6 +98,7 @@
                   :type="showKey ? 'text' : 'password'"
                   spellcheck="false"
                   autocomplete="off"
+                  @input="onApiKeyInput"
                 />
                 <button type="button" class="link" @click="showKey = !showKey">
                   {{ showKey ? t('ai.provider.hideKey') : t('ai.provider.showKey') }}
@@ -125,9 +127,58 @@
         </div>
         <p class="group-hint">{{ t('ai.privacy') }}</p>
       </section>
+      </div>
+
+      <div class="ai-col">
+      <!-- 提示词：草稿修改只有点击「保存」才生效；「默认」恢复内置原始内容 -->
+      <section class="group">
+        <h2 class="group-title">{{ t('ai.prompts.title') }}</h2>
+        <div class="group-card prompt-card">
+          <label class="prompt-field">
+            <span class="prompt-label">{{ t('ai.prompts.translate') }}</span>
+            <textarea
+              v-model="translateDraft"
+              class="prompt-textarea"
+              rows="10"
+              spellcheck="false"
+              @input="clearPromptNotice"
+            ></textarea>
+          </label>
+          <label class="prompt-field">
+            <span class="prompt-label">{{ t('ai.prompts.page') }}</span>
+            <textarea
+              v-model="pageDraft"
+              class="prompt-textarea"
+              rows="10"
+              spellcheck="false"
+              @input="clearPromptNotice"
+            ></textarea>
+          </label>
+          <div class="prompt-footer">
+            <span v-if="promptError" class="prompt-error">{{ promptError }}</span>
+            <span v-else-if="promptNotice" class="prompt-notice">{{ promptNotice }}</span>
+            <div class="prompt-actions">
+              <button type="button" :disabled="savingPrompts" @click="resetPrompts">
+                {{ t('ai.prompts.reset') }}
+              </button>
+              <button
+                type="button"
+                class="primary"
+                :disabled="savingPrompts"
+                @click="savePrompts"
+              >
+                {{ savingPrompts ? t('ai.prompts.saving') : t('ai.prompts.save') }}
+              </button>
+            </div>
+          </div>
+        </div>
+        <p class="group-hint">{{ t('ai.prompts.hint') }}</p>
+      </section>
+      </div>
     </div>
   </div>
 </template>
+
 <script setup lang="ts">
 // AI 配置页：总开关 / 译文语言 / 多模型配置（OpenAI 兼容接口）
 // 对应设计文档《20261102-AI框选翻译功能设计方案》§9.3
@@ -135,11 +186,17 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  type AiPromptOverrides,
   type AiProtocol,
   type AiProviderConfig,
   type AiSettings,
   type AiTargetLang,
 } from '../../shared/types'
+import {
+  AI_PROMPT_MAX_LEN,
+  DEFAULT_PAGE_TRANSLATE_PROMPT,
+  DEFAULT_TRANSLATE_PROMPT,
+} from '../../shared/aiPrompts'
 import { ipc } from '../services/ipc'
 import type { SelectOption } from '../services/selectMenu'
 import { useSettingsStore } from '../stores/settings'
@@ -154,6 +211,15 @@ const enabled = ref(false)
 const targetLang = ref<AiTargetLang>('zh-CN')
 const providers = ref<AiProviderConfig[]>([])
 const activeProviderId = ref<number | null>(null)
+
+// —— 提示词草稿：编辑只留在本地，点「保存」才写入 settings.ai.prompts ——
+const translateDraft = ref(DEFAULT_TRANSLATE_PROMPT)
+const pageDraft = ref(DEFAULT_PAGE_TRANSLATE_PROMPT)
+/** 已保存的覆盖项：其它字段保存时原样带回，避免把自定义提示词冲掉 */
+const savedPrompts = ref<AiPromptOverrides>({ translate: null, page: null })
+const savingPrompts = ref(false)
+const promptNotice = ref('')
+const promptError = ref('')
 
 const LANG_OPTIONS = computed<SelectOption<AiTargetLang>[]>(() => [
   { value: 'zh-CN', label: t('ai.langZh') },
@@ -189,6 +255,20 @@ const baseUrlPlaceholder = computed(() =>
   draft.protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'
 )
 const showKey = ref(false)
+
+/**
+ * 从 key 前缀推断协议，省掉「先选协议」这一步。
+ * 只有两种协议，且 key 前缀区分度足够：sk-ant- 一定是 Anthropic。
+ * 推断不出时不动用户已选的值——猜错比不猜更烦人。
+ */
+function onApiKeyInput(): void {
+  const key = draft.apiKey.trim()
+  const inferred: AiProtocol | null = key.startsWith('sk-ant-') ? 'anthropic' : null
+  if (!inferred || inferred === draft.protocol) return
+  draft.protocol = inferred
+  // 地址还空着才补默认值：用户自己填过的地址（自建网关 / 中转）不能被覆盖
+  if (!draft.baseUrl.trim()) draft.baseUrl = 'https://api.anthropic.com'
+}
 const testing = ref(false)
 const formError = ref('')
 const testText = ref('')
@@ -197,6 +277,7 @@ const testOk = ref(false)
 onMounted(async () => {
   if (!settingsStore.loaded) await settingsStore.load()
   syncFromStore()
+  syncPromptsFromStore()
 })
 
 function syncFromStore(): void {
@@ -213,10 +294,76 @@ async function persist(): Promise<void> {
     targetLang: targetLang.value,
     activeProviderId: activeProviderId.value,
     providers: providers.value.map((p) => ({ ...p })),
+    prompts: { ...savedPrompts.value },
   }
   await settingsStore.patch({ ai })
   // 主进程归一化可能改写 activeProviderId（指向已删除配置时置空），回读校准
   syncFromStore()
+}
+
+/** 从已保存设置回填提示词草稿（进页 / 保存提示词后调用，不覆盖未保存草稿） */
+function syncPromptsFromStore(): void {
+  const prompts = settingsStore.settings.ai.prompts ?? { translate: null, page: null }
+  savedPrompts.value = { ...prompts }
+  translateDraft.value = prompts.translate ?? DEFAULT_TRANSLATE_PROMPT
+  pageDraft.value = prompts.page ?? DEFAULT_PAGE_TRANSLATE_PROMPT
+}
+
+/** 草稿归一为覆盖值：空白或与默认模板一致 → null（使用内置默认，便于默认模板后续升级） */
+function toPromptOverride(draft: string, defaultTemplate: string): string | null {
+  const trimmed = draft.trim()
+  if (!trimmed || trimmed === defaultTemplate.trim()) return null
+  return trimmed
+}
+
+function clearPromptNotice(): void {
+  promptNotice.value = ''
+  promptError.value = ''
+}
+
+/** 保存提示词：写回 settings.ai.prompts，其它 AI 字段原样保留 */
+async function savePrompts(): Promise<void> {
+  if (savingPrompts.value) return
+  promptNotice.value = ''
+  promptError.value = ''
+  const prompts: AiPromptOverrides = {
+    translate: toPromptOverride(translateDraft.value, DEFAULT_TRANSLATE_PROMPT),
+    page: toPromptOverride(pageDraft.value, DEFAULT_PAGE_TRANSLATE_PROMPT),
+  }
+  if (
+    (prompts.translate?.length ?? 0) > AI_PROMPT_MAX_LEN ||
+    (prompts.page?.length ?? 0) > AI_PROMPT_MAX_LEN
+  ) {
+    promptError.value = t('ai.prompts.tooLong', { max: AI_PROMPT_MAX_LEN })
+    return
+  }
+  savingPrompts.value = true
+  try {
+    const ai: AiSettings = {
+      enabled: enabled.value,
+      targetLang: targetLang.value,
+      activeProviderId: activeProviderId.value,
+      providers: providers.value.map((p) => ({ ...p })),
+      prompts,
+    }
+    await settingsStore.patch({ ai })
+    syncFromStore()
+    syncPromptsFromStore()
+    promptNotice.value = t('ai.prompts.saved')
+  } catch (e) {
+    console.error('[ai-config] 保存提示词失败', e)
+    promptError.value = t('ai.prompts.saveFailed')
+  } finally {
+    savingPrompts.value = false
+  }
+}
+
+/** 「默认」：把两个输入框恢复为内置原始内容（仍需点「保存」才会生效） */
+function resetPrompts(): void {
+  translateDraft.value = DEFAULT_TRANSLATE_PROMPT
+  pageDraft.value = DEFAULT_PAGE_TRANSLATE_PROMPT
+  promptError.value = ''
+  promptNotice.value = t('ai.prompts.resetNotice')
 }
 
 function saveEnabled(): void {
@@ -356,17 +503,26 @@ async function testDraft(): Promise<void> {
 .ai-view {
   height: 100vh;
   overflow-y: auto;
-  /* [改动] 背景层接 --page-bg-image */
   background: var(--page-veil), var(--page-bg-image) center / cover no-repeat, var(--bg);
   color: var(--text);
 }
 
 .groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 32px;
+  max-width: 1180px;
+  margin-inline: auto;
+  padding: 20px 40px 48px;
+}
+
+/* 两列各自纵向堆叠：左列总开关/语言/模型配置保持原样，右列提示词编辑 */
+.ai-col {
   display: flex;
   flex-direction: column;
   gap: 28px;
-  max-width: 640px;
-  padding: 20px 40px 48px;
+  min-width: 0;
 }
 
 .group-title {
@@ -623,6 +779,79 @@ async function testDraft(): Promise<void> {
   flex: 1 1 auto;
 }
 
+/* —— 提示词编辑区 —— */
+.prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 20px 16px;
+}
+
+.prompt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prompt-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.prompt-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 150px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  outline: none;
+  resize: vertical;
+}
+
+.prompt-textarea:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px var(--brand-soft);
+}
+
+.prompt-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.prompt-notice {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.prompt-error {
+  font-size: 12.5px;
+  color: var(--danger);
+}
+
+@media (max-width: 900px) {
+  .groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 760px) {
   .groups {
     padding: 16px 20px 40px;
@@ -638,4 +867,5 @@ async function testDraft(): Promise<void> {
   .row-label {
     flex: 0 0 auto;
   }
-}</style>
+}
+</style>

@@ -3,6 +3,8 @@
 // 仅依赖 node 标准库（不 import electron / logger / yauzl），保证 vitest 下可直接单测
 
 import fs from 'node:fs'
+import { readImageSize, type ImageSize } from './imageHeader'
+import { YIELD_EVERY, yieldToEventLoop } from './pageAspectIo'
 
 /** 单条记录在文件中的字节区间（末条到 EOF） */
 export interface PalmRecord {
@@ -342,6 +344,40 @@ export async function readPage(
     if (!sniffed) return null
     // 去掉图片记录的前导字节，只返回图片本体
     return { data: data.subarray(sniffed.start), contentType: sniffed.contentType }
+  } finally {
+    await mobi.fd.close()
+  }
+}
+
+/**
+ * 批量读每页图片宽高（量页型用）。
+ * 必须与 readPage 分开实现：readPage 每次重开文件并重建页表，500 页就是 500 次索引构建，
+ * 在本功能下完全不可用。这里复用同一个文件句柄与同一份页表，顺序遍历到底。
+ * 单个记录读失败只影响该页（占位 null），不中断整本。
+ */
+export async function readImageSizes(filePath: string): Promise<Array<ImageSize | null>> {
+  const mobi = await openMobi(filePath)
+  try {
+    const { pages } = await buildIndex(mobi)
+    const sizes: Array<ImageSize | null> = []
+    for (let index = 0; index < pages.length; index++) {
+      const record = pages[index]
+      try {
+        const data = await readRange(
+          mobi.fd,
+          mobi.records[record].offset,
+          mobi.records[record].length
+        )
+        const sniffed = sniffImage(data)
+        sizes.push(readImageSize(sniffed ? data.subarray(sniffed.start) : data))
+      } catch {
+        sizes.push(null)
+      }
+      // MOBI 的图片是独立压缩块，只能整条解压（无法只读头部），
+      // 因此这里更要让出事件循环，否则几百页的书会把主进程独占
+      if ((index + 1) % YIELD_EVERY === 0) await yieldToEventLoop()
+    }
+    return sizes
   } finally {
     await mobi.fd.close()
   }

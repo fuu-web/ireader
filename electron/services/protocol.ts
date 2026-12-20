@@ -7,16 +7,14 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { booksRepo } from '../db/repos/booksRepo'
 import { getCoverFilePath } from './coverService'
-// [新增] 背景图路径
 import { getBackgroundPath } from './backgroundService'
 import { detectFormat } from './libraryService'
 import { readPage as readCbzPage } from './cbzService'
 import { readPage as readMobiPage } from './mobiService'
-// [新增] dir 读页
 import { readPage as readDirPage } from './dirService'
 import { readPage as readEpubPage } from './epubService'
 import * as logger from './logger'
-import type { BookFormat } from '../../shared/types'  // [改动] BookFormat
+import type { BookFormat } from '../../shared/types'
 
 export const IREADER_PROTOCOL = 'ireader'
 
@@ -25,7 +23,6 @@ export const IREADER_PROTOCOL = 'ireader'
  * cbz / mobi / dir 与「书籍格式」同名；epubpage 是 EPUB 内页图的子协议，校验时按 epub 判定。
  * 新增图片型格式时只需在这里加一行。
  */
-// [新增] 逐页图片格式 → 读页实现表（新增格式只改这里）
 const PAGED_PAGE_READERS = {
   cbz: readCbzPage,
   mobi: readMobiPage,
@@ -76,7 +73,6 @@ export function registerProtocolHandler(): void {
     const kind = url.hostname
 
     // 自定义整窗背景图：ireader://background/{文件名}，不是书籍数据，须在 bookId 校验前分流
-    // [新增] 路由 ireader://background/{name}
     if (kind === 'background') {
       const name = decodeURIComponent(url.pathname.replace(/^\//, ''))
       const filePath = getBackgroundPath(name)
@@ -92,11 +88,9 @@ export function registerProtocolHandler(): void {
     }
 
     // cbz / mobi / dir / epubpage 逐页供给：/{kind}/{bookId}/{page}；须在通用 bookId 解析前分流（通用解析对 /123/45 得 NaN）
-    // [改动] 逐页图片统一走 servePagedImage
     if (isPagedHost(kind)) {
       // epubpage 是「EPUB 内页图」的子协议，书籍格式校验仍按 epub 判定
       const format: BookFormat = kind === 'epubpage' ? 'epub' : kind
-      // [新增] 四个逐页格式共用读页/校验/错误文案
       return servePagedImage(kind, url, PAGED_PAGE_READERS[kind], format)
     }
 
@@ -133,7 +127,7 @@ export function registerProtocolHandler(): void {
  * expectedFormat 用于子协议（epubpage → epub）的格式闸门。
  */
 async function servePagedImage(
-  kind: 'cbz' | 'mobi' | 'dir' | 'epubpage',  // [改动] host 加 dir
+  kind: 'cbz' | 'mobi' | 'dir' | 'epubpage',
   url: URL,
   readPage: (filePath: string, page: number) => Promise<{ data: Buffer; contentType: string } | null>,
   expectedFormat: string = kind
@@ -162,6 +156,7 @@ async function servePagedImage(
     return new Response(`Bad ${kind} file`, { status: 500 })
   }
 }
+
 
 /**
  * 供给 pdf.js 运行时资源：ireader://pdfjs/cmaps/xxx.bcmap、ireader://pdfjs/standard_fonts/xxx.pfb。

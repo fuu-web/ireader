@@ -72,6 +72,8 @@
           :active="ai.selecting"
           :has-records="hasAiRecords"
           :hidden-all="ai.hiddenAll"
+          :page-busy="false"
+          :hide-page-translate="true"
           @toggle="onAiButton"
           @hide-all="onAiHideAll"
           @collapse-all="onAiCollapseAll"
@@ -248,6 +250,9 @@ import type { VerticalPageSource, VerticalSizing } from '../services/verticalLay
 import { normalizeWheelDelta } from '../services/wheelScroll'
 import { exitFullscreen, exitedFullscreenRecently, isFullscreen, toggleFullscreen } from '../services/fullscreen'
 import { resolveReaderEsc } from '../services/readerEsc'
+import { ipc } from '../services/ipc'
+import { forceRepaint, SHARPNESS_FIX } from '../services/renderGeometry'
+import { sampleReaderSharpness } from '../services/sharpnessProbe'
 
 const isDev = import.meta.env?.DEV === true
 
@@ -1565,24 +1570,42 @@ function onMouseMove(e: MouseEvent) {
   }
 }
 
+/** 按实测容器尺寸重排分页：窗口尺寸 / 全屏 / dpr 变化后共用同一收尾 */
+function applyEpubGeometryResize() {
+  // 尺寸变化令进行中的翻页编排失效（截图/冻结帧按旧尺寸）：作废队列消费并揭除冻结帧
+  openSeq++
+  pendingDelta = 0
+  pendingJump = null
+  clearBurstSession()
+  discardTurn()
+  navIndex = store.current?.index ?? null
+  if (epubAreaEl.value) {
+    const rect = epubAreaEl.value.getBoundingClientRect()
+    store.resize(rect.width, rect.height)
+  }
+}
+
 let resizeTimer: ReturnType<typeof setTimeout> | null = null
 function onResize() {
   if (resizeTimer) clearTimeout(resizeTimer)
   // 防抖后按新视口重排分页
   resizeTimer = setTimeout(() => {
-    // 尺寸变化令进行中的翻页编排失效（截图/冻结帧按旧尺寸）：作废队列消费并揭除冻结帧
-    openSeq++
-    pendingDelta = 0
-    pendingJump = null
-    clearBurstSession()
-    discardTurn()
-    navIndex = store.current?.index ?? null
-    if (epubAreaEl.value) {
-      const rect = epubAreaEl.value.getBoundingClientRect()
-      store.resize(rect.width, rect.height)
-    }
+    applyEpubGeometryResize()
   }, 200)
 }
+
+/**
+ * 全屏切换后的清晰度修复（与 PDF 阅读器同一套口径）：
+ * 等两帧 → 主进程复位页面缩放 → 强制重建合成层 → 按实测尺寸重建视图。
+ */
+watch(isFullscreen, async () => {
+  if (SHARPNESS_FIX.fullscreenRepaint) {
+    await doubleRaf()
+    void ipc.window.resetPageScale().catch(() => undefined)
+    if (SHARPNESS_FIX.layerRebuild) forceRepaint(epubAreaEl.value)
+  }
+  applyEpubGeometryResize()
+})
 
 /** 表单控件（底栏滑块等）聚焦时仍需让给控件的按键；其余快捷键照常生效 */
 const FORM_NAV_KEYS = new Set([
@@ -1607,6 +1630,16 @@ function onKeydown(e: KeyboardEvent) {
   const inField =
     target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA'
   if (inField && FORM_NAV_KEYS.has(e.key)) {
+    return
+  }
+  // 清晰度采样：Ctrl+Alt+Shift+D（结果写主进程日志）
+  if (e.ctrlKey && e.altKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
+    e.preventDefault()
+    sampleReaderSharpness({
+      container: epubAreaEl.value,
+      zoomMode: 'epub',
+      doublePage: false,
+    })
     return
   }
   if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {

@@ -3,10 +3,14 @@
     <header class="page-head">
       <button class="ghost" @click="router.push('/settings')">{{ t('common.back') }}</button>
       <h1>{{ t('manage.title') }}</h1>
-      <span class="head-meta">{{ t('manage.total', { count: library.books.length }) }}</span>
+      <span v-if="!showSpaces" class="head-meta">{{ t('manage.total', { count: library.books.length }) }}</span>
+      <div class="manage-switch" role="group" :aria-label="t('manage.title')">
+        <button type="button" :aria-pressed="showSpaces" @click="showSpaces = true">{{ t('space.manage') }}</button>
+        <button type="button" :aria-pressed="!showSpaces" @click="showSpaces = false">{{ t('space.mangaRemoval') }}</button>
+      </div>
     </header>
 
-    <div class="page-body">
+    <div :key="String(showSpaces)" class="page-body manage-panel">
       <!-- 首屏加载骨架（后台 silent refresh 不触发） -->
       <template v-if="initialLoading">
         <div class="skeleton skeleton-toolbar"></div>
@@ -17,6 +21,9 @@
         <p class="state-text">{{ loadError }}</p>
         <button class="primary" @click="load">{{ t('common.retry') }}</button>
       </div>
+
+      <!-- 空间管理：左空间设置 + 右空间分配（上游空间功能） -->
+      <SpaceManagePanel v-else-if="showSpaces" />
 
       <!-- 库空态 -->
       <div v-else-if="!library.books.length" class="state-wrap">
@@ -110,7 +117,6 @@
               <span class="title" :title="row.book.title">{{ row.book.title }}</span>
               <span class="sub">
                 <span>
-                  <!-- [改动] 格式列用 formatLabel() -->
                   {{ t('manage.meta', { format: formatLabel(row.book.format), pages: row.book.totalPages }) }}
                 </span>
                 <span v-if="row.book.missing" class="missing">{{ t('library.book.missingBadge') }}</span>
@@ -157,6 +163,7 @@
     </transition>
   </div>
 </template>
+
 <script setup lang="ts">
 // 漫画批量管理页：列表（封面 / 名称 / 所属位置 / 导入时间）+ 位置与关键字筛选 + 批量删除
 // 对应设计文档 specs/漫画批量管理设计方案-20261025.md §8.3 / §9
@@ -171,6 +178,7 @@ import { removeFromQueue } from '../services/coverQueue'
 import type { SelectOption } from '../services/selectMenu'
 import SelectMenu from '../components/ui/SelectMenu.vue'
 import BatchRemoveDialog from '../components/library/BatchRemoveDialog.vue'
+import SpaceManagePanel from '../components/library/SpaceManagePanel.vue'
 import { t, tp } from '../i18n'
 import { localizeError } from '../i18n/errors'
 
@@ -182,6 +190,8 @@ const keyword = ref('')
 const collectionFilter = ref<CollectionFilter>('all')
 const selected = ref<number[]>([])
 const dialogOpen = ref(false)
+/** 默认进「空间管理」（上游口径），右侧切到「漫画删除」复用原列表 */
+const showSpaces = ref(true)
 const initialLoading = ref(true)
 const loadError = ref('')
 const toast = ref('')
@@ -326,7 +336,6 @@ onUnmounted(() => {
 .manage-view {
   height: 100vh;
   overflow-y: auto;
-  /* [改动] 背景层接 --page-bg-image */
   background: var(--page-veil), var(--page-bg-image) center / cover no-repeat, var(--bg);
   color: var(--text);
   display: flex;
@@ -354,6 +363,33 @@ onUnmounted(() => {
   margin-left: auto;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+/* 页头双栏切换：空间管理 / 漫画删除 */
+.manage-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.manage-switch [aria-pressed='true'] {
+  color: var(--brand);
+  border-color: currentColor;
+}
+
+.manage-panel {
+  animation: manage-panel-enter 180ms ease-out;
+}
+
+@keyframes manage-panel-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .manage-panel { animation: none; }
 }
 
 /* —— 工具栏 —— */
@@ -623,4 +659,5 @@ onUnmounted(() => {
 .toast-fade-enter-from,
 .toast-fade-leave-to {
   opacity: 0;
-}</style>
+}
+</style>

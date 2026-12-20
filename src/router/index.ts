@@ -36,6 +36,18 @@ const router = createRouter({
       name: 'aiConfig',
       component: () => import('../views/AiConfigView.vue'),
     },
+    {
+      // 作品名的通用过滤：入口是设置 → 关于 → 作品名的通用过滤
+      path: '/title-filter',
+      name: 'titleFilter',
+      component: () => import('../views/TitleFilterView.vue'),
+    },
+    {
+      // 静默：入口是设置 → 更多 → 静默
+      path: '/silent',
+      name: 'silent',
+      component: () => import('../views/SilentView.vue'),
+    },
   ],
 })
 

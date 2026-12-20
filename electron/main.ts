@@ -3,11 +3,13 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { initDatabase, closeDatabase } from './db/database'
 import { initCoverService } from './services/coverService'
-import { initBackgroundService } from './services/backgroundService'  // [新增] 背景图服务
+import { initBackgroundService } from './services/backgroundService'
 import { registerProtocolHandler, registerProtocolScheme } from './services/protocol'
 import { registerIpcHandlers } from './ipc/handlers'
-import { initLogger, attachProcessErrorHandlers, info, error } from './services/logger'
+import { initLogger, attachProcessErrorHandlers, info, warn, error } from './services/logger'
+import { backfillComicInfo } from './services/comicInfo'
 import { initUpdaterService } from './services/updaterService'
+import { initWatchService, disposeWatchService } from './services/watchService'
 import type { WindowFullscreenState } from '../shared/types'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -56,6 +58,9 @@ function createWindow() {
     },
   })
 
+  // 锁定视觉缩放上下限为 1：防止全屏切换 / 触控板手势让 Chromium 残留整层缩放（画面整体发虚）
+  void win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => undefined)
+
   // 页面的 <title> 更新会覆盖窗口标题，阻止它以保证标题始终为「IReader v版本号」
   win.on('page-title-updated', (e) => e.preventDefault())
 
@@ -90,6 +95,7 @@ app.on('activate', () => {
 
 app.on('before-quit', () => {
   info('app quit')
+  disposeWatchService()
   closeDatabase()
 })
 
@@ -100,7 +106,6 @@ app.whenReady().then(() => {
   try {
     initDatabase(userDataDir)
     initCoverService(userDataDir)
-    // [新增] 启动时初始化背景图目录
     initBackgroundService(userDataDir)
   } catch (e) {
     error(`init failed: ${(e as Error).stack ?? String(e)}`)
@@ -116,5 +121,15 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(null)
   }
   createWindow()
+  // 静默监视目录：启动后延迟静默扫一遍；运行中 fs.watch 触发重扫
+  initWatchService((channel, payload) => {
+    if (win && !win.webContents.isDestroyed()) win.webContents.send(channel, payload)
+  })
   info('app ready')
+  // 老库元数据回填：后台小批量跑，不阻塞窗口；没有 ComicInfo 的书下次启动会再试
+  void backfillComicInfo()
+    .then((filled) => {
+      if (filled > 0) info(`[comicinfo] 回填系列元数据 ${filled} 本`)
+    })
+    .catch((e: unknown) => warn(`[comicinfo] 回填失败：${String(e)}`))
 })

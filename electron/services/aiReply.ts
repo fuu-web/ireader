@@ -2,7 +2,12 @@
 // 对应设计文档《20261102-AI框选翻译功能设计方案》§4.3 / §4.4 / §7.2
 // 纯逻辑、不 import electron，便于 Vitest 直接覆盖
 
-import type { AiTargetLang, AiTranslateResult } from '../../shared/types'
+import type { AiPageBlock, AiTargetLang, AiTranslateResult } from '../../shared/types'
+import {
+  DEFAULT_PAGE_TRANSLATE_PROMPT,
+  DEFAULT_TRANSLATE_PROMPT,
+  renderPromptTemplate,
+} from '../../shared/aiPrompts'
 
 /** 译文最大字数：防模型失控输出撑爆 UI，超出部分直接截断 */
 export const MAX_TEXT_LEN = 2000
@@ -37,21 +42,19 @@ export function clampFontRatio(value: unknown): number {
  * 漫画翻译提示词：书名定专名、目标语言定输出语种、强制纯 JSON 输出。
  * 提示词固定中文书写（模型侧兼容性最好），目标语言另行说明。
  */
-export function buildTranslatePrompt(input: { bookTitle: string; targetLang: AiTargetLang }): string {
+export function buildTranslatePrompt(input: {
+  bookTitle: string
+  targetLang: AiTargetLang
+  /** 设置页保存的自定义提示词；空 / 未传时使用内置默认模板 */
+  template?: string | null
+}): string {
   const title = sanitizeTitle(input.bookTitle)
   const lang = TARGET_LANG_NAMES[input.targetLang] ?? TARGET_LANG_NAMES['zh-CN']
-  return [
-    '你是一名专业的漫画翻译助手。',
-    '',
-    '【任务】识别图片中全部对白、旁白与拟声词，并翻译为' + lang + '。',
-    `【作品】《${title}》。人名、地名、招式名等专有名词必须使用该作品通行的${lang}译名，同一部作品内保持前后一致。`,
-    '【顺序】画面中有多个气泡时，按日式漫画「从右到左、从上到下」的阅读顺序合并译文，每个气泡的译文单独占一行。',
-    '【字号】结合原文字数与气泡高度估算译文行高，使译文能基本填满气泡。',
-    '【输出】只输出一个 JSON 对象，不要解释、不要 Markdown 代码块、不要多余文字：',
-    '{"text":"译文","fontRatio":0.06}',
-    'fontRatio 是译文单行行高占图片高度的比例，取值 0.02 到 0.15。',
-    '【空图】图中没有任何可译文字时，输出 {"text":"","fontRatio":0.06}。',
-  ].join('\n')
+  const template =
+    typeof input.template === 'string' && input.template.trim()
+      ? input.template
+      : DEFAULT_TRANSLATE_PROMPT
+  return renderPromptTemplate(template, { title, lang })
 }
 
 /** 从非法 / 被截断的 JSON 片段里抢救 text 与 fontRatio：正则兜底，不依赖完整闭合 */
@@ -104,4 +107,96 @@ export function extractReply(content: string): AiTranslateResult {
   const plain = plainFallback(source)
   if (plain) return plain
   throw { code: 'AI_REQUEST_FAILED', message: '模型返回内容无法解析' }
+}
+
+/** 整页翻译最多接受的文字块数：再多说明模型在乱框（也会撑爆覆盖层） */
+export const MAX_PAGE_BLOCKS = 40
+
+/**
+ * 整页批量翻译提示词：与单框提示词的关键差异是「必须给出位置」。
+ * 位置用相对整页的比例，是因为渲染层的译文框本来就按页盒百分比存储，
+ * 直接产出 0~1 就能落库，不需要在两端来回换算像素。
+ */
+export function buildPageTranslatePrompt(input: {
+  bookTitle: string
+  targetLang: AiTargetLang
+  /** 设置页保存的自定义提示词；空 / 未传时使用内置默认模板 */
+  template?: string | null
+}): string {
+  const title = sanitizeTitle(input.bookTitle)
+  const lang = TARGET_LANG_NAMES[input.targetLang] ?? TARGET_LANG_NAMES['zh-CN']
+  const template =
+    typeof input.template === 'string' && input.template.trim()
+      ? input.template
+      : DEFAULT_PAGE_TRANSLATE_PROMPT
+  return renderPromptTemplate(template, { title, lang })
+}
+
+/** 单块归一：坐标夹到 0~1、去掉零面积块、文本超长截断 */
+function normalizeBlock(raw: unknown): AiPageBlock | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const text = typeof item.text === 'string' ? item.text.trim() : ''
+  if (!text) return null
+  const num = (value: unknown): number => {
+    const n = typeof value === 'number' ? value : Number(value)
+    return Number.isFinite(n) ? n : NaN
+  }
+  const x = num(item.x)
+  const y = num(item.y)
+  const w = num(item.w)
+  const h = num(item.h)
+  if ([x, y, w, h].some((v) => Number.isNaN(v))) return null
+  // 夹取而不是丢弃：模型偶尔给 1.02 这类轻微越界，丢掉整块损失更大
+  const left = Math.min(1, Math.max(0, x))
+  const top = Math.min(1, Math.max(0, y))
+  return {
+    x: left,
+    y: top,
+    w: Math.min(1 - left, Math.max(0.005, w)),
+    h: Math.min(1 - top, Math.max(0.005, h)),
+    text: text.slice(0, MAX_TEXT_LEN),
+    fontRatio: clampFontRatio(item.fontRatio),
+  }
+}
+
+/**
+ * 解析整页翻译响应。
+ * 优先整体 JSON；整体坏掉时用正则捞出所有 `{...}` 片段逐个抢救——
+ * 模型在块数较多时容易漏掉最后的 `]}`，这是最常见的失败形态。
+ */
+export function extractPageReply(reply: string): AiPageBlock[] {
+  const source = reply.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '')
+
+  const collect = (raw: unknown): AiPageBlock[] => {
+    const list = Array.isArray(raw) ? raw : (raw as { blocks?: unknown })?.blocks
+    if (!Array.isArray(list)) return []
+    const blocks: AiPageBlock[] = []
+    for (const item of list) {
+      const block = normalizeBlock(item)
+      if (block) blocks.push(block)
+      if (blocks.length >= MAX_PAGE_BLOCKS) break
+    }
+    return blocks
+  }
+
+  try {
+    const parsed = collect(JSON.parse(source))
+    if (parsed.length > 0) return parsed
+  } catch {
+    // 落到下面的片段抢救
+  }
+
+  const salvaged: AiPageBlock[] = []
+  const objectPattern = /\{[^{}]*"text"[^{}]*\}/g
+  for (const match of source.matchAll(objectPattern)) {
+    try {
+      const block = normalizeBlock(JSON.parse(match[0]))
+      if (block) salvaged.push(block)
+    } catch {
+      // 单个片段坏了就跳过
+    }
+    if (salvaged.length >= MAX_PAGE_BLOCKS) break
+  }
+  return salvaged
 }

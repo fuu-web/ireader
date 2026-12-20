@@ -10,20 +10,26 @@ export interface CollectionRow {
   created_at: number
   /** 作者归组键（自动按作者建的合集才有；用户手建的为 NULL） */
   author_key: string | null
+  /** 所属空间；NULL = 仅在「全部文件」显示 */
+  space_id: number | null
 }
 
 export const collectionsRepo = {
-  create(title: string, createdAt: number, authorKey: string | null = null): CollectionRow {  // [改动] create() 加 authorKey 参数
+  create(
+    title: string,
+    createdAt: number,
+    authorKey: string | null = null,
+    spaceId: number | null = null
+  ): CollectionRow {
     const result = getDatabase()
-      .prepare('INSERT INTO collections (title, created_at, author_key) VALUES (?, ?, ?)')
-      .run(title, createdAt, authorKey)
+      .prepare('INSERT INTO collections (title, created_at, author_key, space_id) VALUES (?, ?, ?, ?)')
+      .run(title, createdAt, authorKey, spaceId)
     return getDatabase()
       .prepare('SELECT * FROM collections WHERE id = ?')
       .get(Number(result.lastInsertRowid)) as CollectionRow
   },
 
   /** 按作者键找自动建过的合集（用户改过名也能命中） */
-  // [新增] 改名后仍能认领的自动合集
   findByAuthorKey(authorKey: string): CollectionRow | undefined {
     return getDatabase()
       .prepare('SELECT * FROM collections WHERE author_key = ?')
@@ -44,7 +50,6 @@ export const collectionsRepo = {
   },
 
   /** 按作者自动创建/认领的合集（删除书籍后据此清理空合集） */
-  // [新增] 自动作者合集（清理空合集用）
   listAutoCreated(): CollectionRow[] {
     return getDatabase()
       .prepare('SELECT * FROM collections WHERE author_key IS NOT NULL')
@@ -53,6 +58,15 @@ export const collectionsRepo = {
 
   exists(id: number): boolean {
     return !!getDatabase().prepare('SELECT 1 FROM collections WHERE id = ?').get(id)
+  },
+
+  /** 设置合集归属；不存在返回 false */
+  setSpace(id: number, spaceId: number | null): boolean {
+    return (
+      getDatabase()
+        .prepare('UPDATE collections SET space_id = ? WHERE id = ?')
+        .run(spaceId, id).changes > 0
+    )
   },
 
   /**
@@ -66,11 +80,15 @@ export const collectionsRepo = {
     return db.prepare('SELECT * FROM collections WHERE id = ?').get(id) as CollectionRow
   },
 
-  /** 解散合集：事务内把成员书移回未分组，再删除合集行 */
+  /** 解散合集：事务内成员书继承合集当前空间并移回未分组，再删除合集行 */
   remove(id: number): void {
     const db = getDatabase()
     const tx = db.transaction(() => {
-      db.prepare('UPDATE books SET collection_id = NULL WHERE collection_id = ?').run(id)
+      db.prepare(
+        `UPDATE books SET collection_id = NULL,
+           space_id = (SELECT space_id FROM collections WHERE id = ?)
+         WHERE collection_id = ?`
+      ).run(id, id)
       db.prepare('DELETE FROM collections WHERE id = ?').run(id)
     })
     tx()
@@ -83,5 +101,5 @@ export const collectionsRepo = {
  * 直接穿过边界会让合集的「添加时间」排序键取到 undefined（与 progressRepo.toReadingProgress 同构）
  */
 export function toCollection(row: CollectionRow): Collection {
-  return { id: row.id, title: row.title, createdAt: row.created_at }
+  return { id: row.id, title: row.title, createdAt: row.created_at, spaceId: row.space_id ?? null }
 }

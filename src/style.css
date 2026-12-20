@@ -26,6 +26,25 @@
   --text-muted: #86868b;
   --text-faint: #aeaeb2;
   --border: #e5e5ea;
+  --border-strong: #d1d1d6;
+  --surface-3: #e8e8ed;
+  --disabled-opacity: 0.45;
+  /* 玻璃/浮层语义令牌：浅色沿用原白玻璃配方，深色在下方整组替换为深色材质 */
+  --glass-panel-bg: rgba(255, 255, 255, 0.34);
+  --glass-bg: rgba(255, 255, 255, 0.42);
+  --glass-bg-strong: rgba(255, 255, 255, 0.52);
+  --glass-bg-hover: rgba(255, 255, 255, 0.7);
+  --glass-border: rgba(255, 255, 255, 0.6);
+  --glass-border-soft: rgba(255, 255, 255, 0.5);
+  --glass-highlight: rgba(255, 255, 255, 0.6);
+  --glass-shadow: 0 10px 28px rgba(28, 28, 26, 0.1), 0 2px 6px rgba(28, 28, 26, 0.06);
+  --glass-shadow-strong: 0 10px 30px rgba(28, 28, 26, 0.12), 0 2px 6px rgba(28, 28, 26, 0.06);
+  --anim-panel-bg: rgba(255, 255, 255, 0.86);
+  --hover-overlay: rgba(255, 255, 255, 0.45);
+  --hover-border: rgba(255, 255, 255, 0.5);
+  --active-overlay: rgba(255, 255, 255, 0.66);
+  --active-border: rgba(255, 255, 255, 0.75);
+  --hairline: rgba(28, 28, 26, 0.1);
   --brand: #007aff;
   --brand-hover: #0063cc;
   --brand-soft: #e8f1fe;
@@ -63,47 +82,63 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 
-/* 深色主题：由 theme.ts 在 documentElement 上设置 data-theme，保持同等精致感 */
+/* 深色主题：由 theme.ts 在 documentElement 上设置 data-theme。
+   真正的深色：不透明深底、三档深灰面、深色玻璃、提高文字对比度；背景图在深色下停用（避免亮底/色差）。 */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  /* iOS 深色：纯黑底 + 两级灰面，与主窗口 backgroundColor #000 一致 */
-  --bg: #000000;
-  --surface: #1c1c1e;
-  --surface-2: #242426;
-  --surface-alpha: rgba(28, 28, 30, 0.72);
-  --text: #f5f5f7;
-  --text-secondary: #98989d;
-  --text-muted: #6c6c70;
-  --text-faint: #48484a;
-  --border: #2c2c2e;
+  --bg: #0b0c0f;
+  --surface: #14151a;
+  --surface-2: #1c1e24;
+  --surface-3: #242731;
+  --surface-alpha: rgba(20, 21, 26, 0.88);
+  --text: #f4f4f6;
+  --text-secondary: #bcbdc6;
+  --text-muted: #8f919b;
+  --text-faint: #686a75;
+  --border: #262830;
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --disabled-opacity: 0.58;
   --brand: #0a84ff;
   --brand-hover: #409cff;
-  --brand-soft: #0b2440;
-  --danger: #dd8080;
-  --danger-hover: #e69494;
-  --danger-soft: #3a2a2a;
-  --overlay: rgba(0, 0, 0, 0.55);
-  --placeholder: #242426;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.25), 0 4px 14px rgba(0, 0, 0, 0.2);
-  /* 深色下弹层与背景对比更弱，阴影加重一档 */
-  --menu-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.3);
-  /* 深色底上卡片提升阴影需更重，才能与背景分离 */
+  --brand-soft: rgba(10, 132, 255, 0.18);
+  --danger: #ff6b6b;
+  --danger-hover: #ff8585;
+  --danger-soft: rgba(255, 107, 107, 0.14);
+  --overlay: rgba(0, 0, 0, 0.62);
+  --placeholder: #22242b;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 18px rgba(0, 0, 0, 0.28);
+  --menu-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.42);
+  --toast-bg: #2a2c35;
+  --toast-text: #f4f4f6;
   --card-shadow-lift: 0 12px 28px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
   --card-shadow-lift-strong: 0 20px 44px rgba(0, 0, 0, 0.62), 0 3px 12px rgba(0, 0, 0, 0.4);
-  /* 深色底上接地投影需更重，否则立体书会“浮”在背景上 */
   --book-shadow: rgba(0, 0, 0, 0.72);
-  /* 提示框深色材质：与浅色主题成对的液态玻璃（半透明深底 + 背景模糊）；书卡与阅读器工具栏共用 */
-  --tip-bg: rgba(28, 28, 30, 0.56);
-  --tip-text: #f5f5f7;
-  --tip-border: rgba(255, 255, 255, 0.16);
+  --tip-bg: rgba(20, 21, 26, 0.9);
+  --tip-text: #f4f4f6;
+  --tip-border: rgba(255, 255, 255, 0.12);
   --tip-shadow:
     0 10px 30px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  --toast-bg: #2c2c2e;
-  --toast-text: #f2f2f7;
-  /* 深色纱更薄，背景图透出约 40% 氛围 */
-  --page-veil: linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.6));
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  /* 深色玻璃整组切到不透明深色材质：页面/侧栏/弹层不再透出亮背景 */
+  --glass-panel-bg: rgba(19, 20, 25, 0.88);
+  --glass-bg: rgba(22, 23, 29, 0.92);
+  --glass-bg-strong: rgba(23, 24, 30, 0.95);
+  --glass-bg-hover: rgba(38, 41, 52, 0.96);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-border-soft: rgba(255, 255, 255, 0.08);
+  --glass-highlight: rgba(255, 255, 255, 0.05);
+  --glass-shadow: 0 14px 34px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --glass-shadow-strong: 0 16px 38px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --anim-panel-bg: rgba(18, 19, 24, 0.97);
+  --hover-overlay: rgba(255, 255, 255, 0.08);
+  --hover-border: rgba(255, 255, 255, 0.1);
+  --active-overlay: rgba(255, 255, 255, 0.13);
+  --active-border: rgba(255, 255, 255, 0.16);
+  --hairline: rgba(255, 255, 255, 0.08);
+  /* 背景层：深色下停用背景图，整窗统一纯暗底（各页消除色差/亮斑/合集透亮） */
+  --page-veil: linear-gradient(#0b0c0f, #0b0c0f);
+  --page-bg-image: none;
 }
 
 /* 日文界面优先日文字体，避免 Han unification 下汉字按中文字形渲染 */
@@ -151,30 +186,20 @@ body {
      否则胶囊会比下方内容多伸出一条滚动条的宽度 */
   margin: 12px calc(40px + var(--sbw, 0px)) 0 40px;
   padding: 10px 22px;
-  border: 1px solid rgba(255, 255, 255, 0.62);
+  border: 1px solid var(--glass-border);
   border-radius: 22px;
   corner-shape: squircle;
-  background: rgba(255, 255, 255, 0.42);
+  background: var(--glass-bg);
   -webkit-backdrop-filter: blur(36px) saturate(200%);
   backdrop-filter: blur(36px) saturate(200%);
-  box-shadow:
-    0 10px 28px rgba(28, 28, 26, 0.1), 0 2px 6px rgba(28, 28, 26, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.6);
-}
-
-:root[data-theme='dark'] .page-head,
-:root[data-theme='dark'] .collection-head {
-  border-color: rgba(255, 255, 255, 0.16);
-  background: rgba(28, 28, 30, 0.48);
-  box-shadow:
-    0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
 }
 
 /* z-index 10 高于内容层，低于图表 tooltip(30) / 对话框(100) / toast(200)；
    top 与 margin 一致，滚动时胶囊仍与窗口顶边保持距离 */
 .page-head {
   position: sticky;
-  top: 12px;  /* [改动] 胶囊吸顶 12px */
+  top: 12px;
   z-index: 10;
 }
 
@@ -232,7 +257,7 @@ button:focus-visible {
 }
 
 button:disabled {
-  opacity: 0.45;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
   transform: none;
 }
@@ -297,27 +322,95 @@ button.ghost:hover:not(:disabled) {
   border: 1px solid var(--border);
   border-radius: var(--card-radius);
   box-shadow: var(--shadow-sm);
-  transform: perspective(var(--card-perspective)) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
-  transition: transform 0.45s cubic-bezier(0.22, 0.8, 0.24, 1), box-shadow 0.25s ease;
+  /* 静止态不建 3D 上下文：perspective() 即使倾角为 0 也会让每张卡建 3D 上下文，
+     倾斜跟随（.is-tilting）与按压（:active）时才存在，同一时刻至多一张卡付这个成本 */
+  transform: none;
+  /* 实测结论（i5-6200U + HD 520，752 本 = 246 张卡）：
+     不加这一行 → 滚动每帧 133.8ms（7fps），画面跟不上滚轮，内容一块一块往下掉；
+     加上这一行 → 每帧 17.4ms（45fps），快 8 倍。
+     原因：没有合成层时，滚动每一帧都要把视口里十几张封面连同双层阴影重新栅格化；
+     有层之后只是把已有位图整体平移，栅格化不用重做。
+     所以「合成层多 = 占显存」这个判断在这里是错的，这里省下的是重绘时间。
+     层只在视口附近真正栅格化，屏外不分配位图，数量不是问题 */
+  will-change: transform;
+  /* translate 单独过渡：它承载入场位移与 hover 抽出，与倾斜的 transform 正交 */
+  transition:
+    transform 0.45s cubic-bezier(0.22, 0.8, 0.24, 1),
+    translate 0.28s cubic-bezier(0.22, 0.8, 0.24, 1),
+    scale 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    box-shadow 0.25s ease;
+  /* 入场错峰：--enter-delay 由列表按索引给出（最多 12 档，再往后同时出现）。
+     backwards 只填满延迟期，结束后交还给常规样式——否则终态会压掉 hover 的 translate */
+  animation: card-enter 380ms cubic-bezier(0.22, 0.8, 0.24, 1) backwards;
+  animation-delay: var(--enter-delay, 0ms);
 }
 
-/* 指针跟随期间用短过渡，避免 450ms 缓出造成的拖影 */
+/* 入场动画一卡一生只播一次：播完由组件加 .entered 永久关闭。
+   DOM 节点被移动（刷新重排 / 分组迁移）会重播 CSS 动画——实测移动后 opacity 瞬间归零
+   再淡入 380ms，就是「加载时标题闪一下」。关掉后无论怎么挪都不再闪 */
+.tilt-card.entered {
+  animation: none;
+}
+
+@keyframes card-enter {
+  from {
+    opacity: 0;
+    /* 原来带 translate: 0 8px（从下方 8px 浮上来）。一旦动画因任何原因重播，
+       整批卡就是"从下面被拉上来"——正好是"单本整体往下拉"的形态。
+       现在只保留淡入，位移归零，从根上不给它这个动作 */
+    translate: 0 0;
+  }
+}
+
+/* 滚动中卡片不响应指针：鼠标停在网格上滚动时，卡片依次从指针底下经过，
+   每张都会触发 hover（上浮 / 放大 / 标题长开 / 3D 倾斜），观感就是图片自己在动。
+   只切 pointer-events（命中测试），不改 transform、不建拆合成层，滚动性能不受影响。
+   作用在卡片而非网格本身：网格的滚动条拖拽不能被误伤。
+   transition: none 是关键的一半：pointer-events 切掉的瞬间，指针下那张卡失去 hover，
+   translate/scale 若还带着 260ms 过渡回落到静止值，就是一次肉眼可见的「下沉」——
+   每轮滚动开始都沉一下、停下又浮起来，正是「往下拉 / 忽大忽小」的来源。
+   滚动期间一律瞬时归位，滚动结束恢复过渡，悬停浮起才有正常手感 */
+/* 滚动期间的指针拦截已改由 LibraryView 的 .scroll-shield 单节点遮罩承担。
+   原来的 `.book-grid.is-scrolling > .tilt-card` 一个类切换要重算 246 张卡，
+   实测 add 57.5ms / remove 50–105ms，每轮滚动开始和结束各卡一下，已删除 */
+
+/* 指针跟随期间用短过渡，避免 450ms 缓出造成的拖影。
+   注意：这条 transition 会整体覆盖主规则，所以 hover 的 translate / scale 必须在这里重新列出——
+   漏掉它们，卡片就不是「浮起来」而是「瞬移」，观感上像画面抖了一下。 */
 .tilt-card.is-tilting {
-  transition: transform 0.08s linear, box-shadow 0.25s ease;
+  /* 3D 变换只在这里出现：进入跟随才建透视上下文，离开（reset 移除类）即拆层 */
+  transform: perspective(var(--card-perspective)) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
+  transition:
+    transform 0.08s linear,
+    translate 0.26s cubic-bezier(0.34, 1.2, 0.64, 1),
+    scale 0.26s cubic-bezier(0.34, 1.2, 0.64, 1),
+    box-shadow 0.25s ease;
   /* 只在跟随期间提升合成层，避免 N 张卡片常驻 will-change 占用显存 */
   will-change: transform;
 }
 
-.tilt-card:hover {
-  box-shadow: var(--card-shadow-lift);
-  /* 倾斜的卡片压在相邻卡片之上（grid 子项，position: relative 已由上方提供） */
-  z-index: 1;
+/* scroll-hold：滚动开始瞬间，指针下那张卡的悬停外观被原样冻结（见 LibraryView）。
+   若只靠 pointer-events:none 释放 hover，卡片会当场下沉 6px、缩回 3.5%——
+   合集卡的后排封面还会再滑 3px，两类卡动作不一致，就是「合集与单行本冲突」的观感。
+   冻结期间外观与 hover 完全同值，滚动结束解冻时 :hover 无缝接管，全程零位移 */
+.tilt-card:is(:hover, .scroll-hold) {
+  /* 抽出来：只有这一本离开书架——上浮 6px、靠近眼睛 3.5%，
+     投影同步变大变散（卡片悬空后光离得更远，影子边缘更软）。
+     用 translate / scale 独立属性而不是 transform：transform 已被倾斜跟随占用，
+     两者叠加才是「抽出来还在手里转」的手感。
+     z-index 跟随抬到 2，否则上浮的卡片会被邻卡压住边缘。 */
+  translate: 0 -6px;
+  scale: 1.035;
+  box-shadow: var(--card-shadow-lift-strong);
+  z-index: 2;
 }
 
-/* 按压：倾角减半 + 缩到 98%，松开回弹到 hover 态 */
+/* 按压：倾角减半 + 往下压一点点，松开回弹到 hover 态。
+   scale 必须用独立属性：写进 transform 会与 hover 的 scale 相乘（1.035 × 0.98 ≈ 1.014），按压感几乎消失 */
 .tilt-card:active {
   transform: perspective(var(--card-perspective)) rotateX(calc(var(--tilt-x) * 0.5))
-    rotateY(calc(var(--tilt-y) * 0.5)) scale(0.98);
+    rotateY(calc(var(--tilt-y) * 0.5));
+  scale: 0.985;
 }
 
 /* 封面高光：跟随指针的径向白光，hover 才显现（纯装饰层） */
@@ -334,11 +427,20 @@ button.ghost:hover:not(:disabled) {
   transition: opacity 0.3s ease;
 }
 
-.tilt-card:hover .cover-glare {
+.tilt-card:is(:hover, .scroll-hold) .cover-glare {
   opacity: 1;
 }
 
-/* 封面浮层徽章材质：深色半透明 + 模糊 + 半透明白描边（定位由各组件决定） */
+:root[data-theme='dark'] .cover-glare {
+  background: radial-gradient(
+    circle at var(--glare-x) var(--glare-y),
+    rgba(255, 255, 255, 0.16),
+    rgba(255, 255, 255, 0) 55%
+  );
+}
+
+/* 封面浮层徽章材质：深色半透明 + 半透明白描边（定位由各组件决定）。
+   不开 backdrop-filter：徽章面积小，模糊不可辨，但每卡一个模糊面在几百张卡时拖垮合成 */
 .cover-badge {
   display: inline-flex;
   align-items: center;
@@ -346,9 +448,7 @@ button.ghost:hover:not(:disabled) {
   padding: 3px 7px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.42);
-  -webkit-backdrop-filter: blur(12px) saturate(180%);
-  backdrop-filter: blur(12px) saturate(180%);
+  background: rgba(0, 0, 0, 0.55);
   color: #fff;
   font-size: 10.5px;
   font-weight: 500;

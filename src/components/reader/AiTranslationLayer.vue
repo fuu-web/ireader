@@ -9,6 +9,7 @@
       'no-anim': animateIn === false,
     }"
     @pointerdown="onPointerDown"
+    @contextmenu="onContextMenu"
   >
     <!-- 橡皮筋：拖拽中的预览框，不接收指针事件 -->
     <div v-if="band" class="ai-band" :style="bandStyle" />
@@ -416,6 +417,17 @@ const bandStyle = computed((): Record<string, string> => {
   }
 })
 
+/**
+ * 右键退出框选。
+ * 只在选词态拦截并吃掉系统菜单——非选词态右键仍走默认行为（右键菜单 / 无操作）。
+ * Esc 依然可用（见 ReaderView.onReaderEscape），右键只是更顺手的那个。
+ */
+function onContextMenu(e: MouseEvent): void {
+  if (!props.selectable) return
+  e.preventDefault()
+  ai.endSelect()
+}
+
 function onPointerDown(e: PointerEvent): void {
   if (!props.selectable || e.button !== 0) return
   const box = rootEl.value?.getBoundingClientRect()
@@ -465,8 +477,9 @@ async function onDragEnd(): Promise<void> {
     canvas,
     bookTitle: props.bookTitle,
   })
-  // 一次框选只做一次翻译：提交后立刻退出选词，十字光标与热区翻页恢复常态
-  ai.endSelect()
+  // 连续框选：提交后**不退出**选词，用户可以立刻框下一处（也可以等这一处翻完再框）。
+  // 退出方式：Esc，或再点一次 AI 按钮。翻页交给滚轮/键盘——顶栏会显示「框选模式」提示，
+  // 否则用户不知道自己还在框选，点一下页面就多出一个空框。
 }
 
 function stopDrag(): void {
@@ -765,6 +778,19 @@ watch(
 /* 临时框不落库也不可拖动：光标与悬浮描边都不做可拖暗示 */
 .ai-temp {
   cursor: default;
+}
+
+/* 排队中：与「翻译中」区分开，否则用户以为八个请求同时在跑，实际只有三个 */
+.ai-temp.queued {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px dashed rgba(255, 255, 255, 0.32);
+  backdrop-filter: blur(6px);
+  box-shadow: none;
+}
+
+.ai-temp.queued .ai-spinner {
+  opacity: 0.45;
+  animation-duration: 2.4s;
 }
 
 .ai-temp.loading {

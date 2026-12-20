@@ -16,7 +16,10 @@ function book(overrides: Partial<Book> & Pick<Book, 'id' | 'title'>): Book {
     addedAt: 0,
     lastOpenedAt: null,
     collectionId: null,
-    author: null,  // [改动] 夹具补 author
+    spaceId: null,
+    author: null,
+    series: null,
+    volume: null,
     missing: false,
     progress: null,
     ...overrides,
@@ -24,7 +27,7 @@ function book(overrides: Partial<Book> & Pick<Book, 'id' | 'title'>): Book {
 }
 
 function collection(id: number, title: string): Collection {
-  return { id, title, createdAt: 0 }
+  return { id, title, createdAt: 0, spaceId: null }
 }
 
 const ids = (rows: readonly { book: Book }[]) => rows.map((row) => row.book.id)

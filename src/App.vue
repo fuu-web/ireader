@@ -31,5 +31,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalEscape))
 </script>
 
 <template>
-  <RouterView />
+  <!-- 文库页保活：从阅读器 / 设置返回主页时不重新挂载 900+ 卡片，避免返回瞬间整页卡一下；
+       只有 LibraryView 被缓存，其余路由（阅读器、设置等）照常销毁重建 -->
+  <RouterView v-slot="{ Component }">
+    <KeepAlive include="LibraryView">
+      <component :is="Component" />
+    </KeepAlive>
+  </RouterView>
 </template>

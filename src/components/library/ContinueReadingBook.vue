@@ -53,7 +53,7 @@
         </ul>
       </figure>
     </div>
-    <p class="book-name" :title="book.title">{{ book.title }}</p>
+    <p class="book-name" :title="book.title">{{ displayTitle(book.title) }}</p>
   </div>
 </template>
 
@@ -71,6 +71,10 @@ import { progressPercentOf } from '../../services/bookProgress'
 import { getPdfPageThumb, resolvePageThumb, type PageThumb } from '../../services/pageThumbnail'
 import type { SideBookPhase } from '../../services/sideBookTransition'
 import { useSettingsStore } from '../../stores/settings'
+import { useDisplayTitle } from '../../services/titleFilter'
+
+// 书名统一走「作品名的通用过滤」（设置 → 软件更新 → 过滤规则）
+const displayTitle = useDisplayTitle()
 
 const props = defineProps<{ book: Book; /** 换书过渡阶段，由父级状态机推进 */ phase: SideBookPhase }>()
 const emit = defineEmits<{ open: [bookId: number] }>()
@@ -733,5 +737,43 @@ onBeforeUnmount(() => {
   .cover-progress {
     display: inline-flex;
   }
+}
+
+
+/* 深色主题：3D 立体书保留纸张实体感，但纸页/衬板/切边整体降亮度成暖灰纸色，
+   封面在暗底上略收亮度，悬停翻开时恢复色泽并靠投影浮起，避免整本在暗界面里发白刺眼 */
+:root[data-theme='dark'] .page > li {
+  background: linear-gradient(to right, #9d978c 0%, #c9c2b4 100%);
+  box-shadow:
+    inset 0 -1px 2px rgba(0, 0, 0, 0.28),
+    inset -1px 0 1px rgba(0, 0, 0, 0.22);
+}
+
+:root[data-theme='dark'] .cover-inside,
+:root[data-theme='dark'] .hardcover_front li:last-child,
+:root[data-theme='dark'] .hardcover_back li:first-child,
+:root[data-theme='dark'] .hardcover_back li:last-child {
+  background: #c9c2b4;
+}
+
+:root[data-theme='dark'] .page-right img,
+:root[data-theme='dark'] .page-left img {
+  background: #c9c2b4;
+  filter: brightness(0.9) saturate(0.96);
+}
+
+:root[data-theme='dark'] .page-loading {
+  background:
+    repeating-linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 0 6px, transparent 6px 12px),
+    #c2bbad;
+}
+
+:root[data-theme='dark'] .cover-face img {
+  filter: brightness(0.9) saturate(0.97);
+  transition: filter 0.4s ease;
+}
+
+:root[data-theme='dark'] .book-stage:is(:hover, :focus-within) .cover-face img {
+  filter: brightness(1.02) saturate(1.04);
 }
 </style>

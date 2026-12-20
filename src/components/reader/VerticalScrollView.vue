@@ -56,6 +56,8 @@ const props = withDefaults(
   defineProps<{
     rows: VerticalRow[]
     initialPage: number
+    /** 初始页内偏移（0~1）：长图一页占多屏，续读要回到「第几屏」而不是页首 */
+    initialOffset?: number
     sizing: VerticalSizing
     source: VerticalPageSource
     gap?: number
@@ -69,6 +71,7 @@ const props = withDefaults(
     aiPageOffset?: number
   }>(),
   {
+    initialOffset: 0,
     gap: VERTICAL_ROW_GAP,
     aiBookTitle: '',
     aiSelectable: false,
@@ -79,6 +82,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'page-change': [page: number]
+  /** 页内偏移变化（0~1，相对当前顶部页高度）；父组件据此持久化「读到第几屏」 */
+  offset: [ratio: number]
   /** 纵向热区点击（左=-1、右=+1）；覆盖层会挡住原生滚动，故由视图内部判定 */
   turn: [delta: number]
 }>()
@@ -357,6 +362,8 @@ function onScroll(): void {
   requestAnimationFrame(() => {
     rafPending = false
     syncScroll()
+    // 页内滚动不改页码，只改「第几屏」——这条路径必须单独上报，否则退出时偏移永远是旧的
+    reportOffset()
   })
 }
 
@@ -407,6 +414,28 @@ async function scrollAfterLayout(top: number): Promise<void> {
   syncScroll()
 }
 
+/** 当前顶部页的页内偏移（0~1）：滚动位置减去该行顶部，再除以行高 */
+function currentOffsetRatio(): number {
+  const el = scrollEl.value
+  if (!el) return 0
+  const row = rowAtOffset(metrics.value, el.scrollTop)
+  const top = metrics.value.tops[row] ?? 0
+  const height = metrics.value.heights[row] ?? 0
+  if (height <= 0) return 0
+  return Math.min(1, Math.max(0, (el.scrollTop - top) / height))
+}
+
+let offsetTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 节流上报偏移：页内滚动不改变页码，但「读到第几屏」必须记下来 */
+function reportOffset(): void {
+  if (offsetTimer) return
+  offsetTimer = setTimeout(() => {
+    offsetTimer = null
+    emit('offset', currentOffsetRatio())
+  }, 240)
+}
+
 /** 首次定位到 initialPage 所在行顶部（之后由滚动与测量接管） */
 function locateInitial(): void {
   if (!scrollEl.value || metrics.value.tops.length === 0 || initialLocated) return
@@ -415,7 +444,11 @@ function locateInitial(): void {
   initialLocated = true
   // 先登记上报页，避免定位落地后的 syncScroll 重复上报/回写进度
   lastReported = props.rows[row]?.firstPage ?? null
-  void scrollAfterLayout(metrics.value.tops[row] ?? 0)
+  const top = metrics.value.tops[row] ?? 0
+  const height = metrics.value.heights[row] ?? 0
+  const offset = Math.min(1, Math.max(0, props.initialOffset ?? 0))
+  // 行高为 0（尚未测量）时只能落到行首，等价于旧行为
+  void scrollAfterLayout(top + height * offset)
 }
 
 /** 尺寸变化：清空已渲染标记后整体重排重渲（锚点基于旧布局保持） */

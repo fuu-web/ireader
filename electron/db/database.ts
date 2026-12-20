@@ -146,6 +146,100 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
     db.exec('CREATE INDEX IF NOT EXISTS idx_books_author ON books(author_key);')
     db.exec('CREATE INDEX IF NOT EXISTS idx_books_gallery ON books(gallery_id);')
   },
+
+  // v9: 页型地图 + 阅读方向自动切换策略
+  // aspect_map：逗号分隔的「高宽比 ×1000」整数，下标 = 页码-1，0 表示该页尺寸未知；
+  // aspect_key：`mtimeMs:fileSize`，文件被替换即失效重算，避免拿旧书的页型去排版新内容。
+  // layout_policy：'auto' 智能切换 / 'manual' 用户显式选过方向；NULL 视为 manual（老记录一律不动）。
+  (db) => {
+    if (!hasColumn(db, 'books', 'aspect_map')) {
+      db.exec('ALTER TABLE books ADD COLUMN aspect_map TEXT;')
+    }
+    if (!hasColumn(db, 'books', 'aspect_key')) {
+      db.exec('ALTER TABLE books ADD COLUMN aspect_key TEXT;')
+    }
+    if (!hasColumn(db, 'reading_progress', 'layout_policy')) {
+      db.exec('ALTER TABLE reading_progress ADD COLUMN layout_policy TEXT;')
+    }
+  },
+
+  // v10: 纵向页内偏移（0~1）。长图一页占多屏，只存页码等于丢进度。
+  (db) => {
+    if (!hasColumn(db, 'reading_progress', 'scroll_offset')) {
+      db.exec('ALTER TABLE reading_progress ADD COLUMN scroll_offset REAL;')
+    }
+  },
+
+  // v11: ComicInfo.xml 元数据（系列名 + 卷号）。有它才能把「一堆文件」聚成「一套书」。
+  (db) => {
+    if (!hasColumn(db, 'books', 'series')) {
+      db.exec('ALTER TABLE books ADD COLUMN series TEXT;')
+    }
+    if (!hasColumn(db, 'books', 'volume')) {
+      db.exec('ALTER TABLE books ADD COLUMN volume TEXT;')
+    }
+  },
+
+  // v12: 空间与顶层项目归属（书本地上游 v8「空间」功能，本地版本号顺延为 v12）。
+  // 一个合集 / 一个独立文件最多归属一个空间；独立文件带 space_id，合集成员跟随合集。
+  // check：一本书不能同时挂合集和直接挂空间，避免两套归属来源打架。
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS spaces (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL
+      );
+    `)
+    if (!hasColumn(db, 'collections', 'space_id')) {
+      db.exec(`ALTER TABLE collections ADD COLUMN space_id INTEGER REFERENCES spaces(id) ON DELETE SET NULL;`)
+    }
+    if (!hasColumn(db, 'books', 'space_id')) {
+      db.exec(`ALTER TABLE books ADD COLUMN space_id INTEGER REFERENCES spaces(id) ON DELETE SET NULL
+        CHECK (collection_id IS NULL OR space_id IS NULL);`)
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_collections_space_id ON collections(space_id);')
+    db.exec('CREATE INDEX IF NOT EXISTS idx_books_space_id ON books(space_id);')
+  },
+
+  // v13: 静默监视目录（设置 → 更多 → 静默）。
+  // watch_roots：被监视的书库总文件夹（里面是很多小文件夹/书文件，不是直接装图片的单本文件夹）；
+  // watch_ignores：用户在软件里移除受监视书但保留文件时记录，避免下次扫描又冒出来；
+  // books 增加 watch_root_id（归属哪个监视目录）、file_key（dev:ino，改名/移动配对）、file_mtime_ms。
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS watch_roots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        path TEXT NOT NULL UNIQUE,
+        collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
+        space_id INTEGER REFERENCES spaces(id) ON DELETE SET NULL,
+        created_at INTEGER NOT NULL,
+        last_scan_at INTEGER,
+        last_error TEXT,
+        CHECK (collection_id IS NULL OR space_id IS NULL)
+      );
+      CREATE TABLE IF NOT EXISTS watch_ignores (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        root_id INTEGER NOT NULL REFERENCES watch_roots(id) ON DELETE CASCADE,
+        file_path TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(root_id, file_path)
+      );
+    `)
+    if (!hasColumn(db, 'books', 'watch_root_id')) {
+      db.exec(
+        'ALTER TABLE books ADD COLUMN watch_root_id INTEGER REFERENCES watch_roots(id) ON DELETE SET NULL;'
+      )
+    }
+    if (!hasColumn(db, 'books', 'file_key')) {
+      db.exec('ALTER TABLE books ADD COLUMN file_key TEXT;')
+    }
+    if (!hasColumn(db, 'books', 'file_mtime_ms')) {
+      db.exec('ALTER TABLE books ADD COLUMN file_mtime_ms INTEGER;')
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_books_watch_root ON books(watch_root_id);')
+    db.exec('CREATE INDEX IF NOT EXISTS idx_books_file_key ON books(file_key);')
+  },
 ]
 
 /**

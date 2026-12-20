@@ -9,12 +9,15 @@ import { ipc } from '../services/ipc'
 import { cropPageToJpegBase64 } from '../services/aiCrop'
 import { localizeError } from '../i18n/errors'
 
+/** 整页翻译导出的长边上限：比框选的 1024 大一档，整页缩小后仍要能看清小字 */
+const PAGE_TRANSLATE_MAX_SIDE = 1600
+
 /** 在途 / 未识别 / 失败 的临时框：不落库，切页或重开书即消失 */
 export interface AiPendingBox {
   key: string
   page: number
   rect: AiRect
-  status: 'loading' | 'empty' | 'error'
+  status: 'queued' | 'loading' | 'empty' | 'error'
   /** 错误态文案（已本地化） */
   message?: string
 }
@@ -29,7 +32,39 @@ export const useAiTranslationStore = defineStore('aiTranslation', () => {
   const hiddenAll = ref(false)
   const activeBookId = ref<number | null>(null)
 
+  /** 整页翻译正在处理的页码（null = 空闲）；按钮据此显示进行中 */
+  const pageBusy = ref<number | null>(null)
+
   let pendingSeq = 0
+
+  /**
+   * 同时在飞的翻译请求上限。
+   * 连续框选意味着一页可能有七八个框，全部并发既会撞上接口超时（单次实测 1–5 秒），
+   * 也会把 token 费用成倍放大。第 4 个起排队，pending 显示为 queued。
+   */
+  const MAX_CONCURRENT_TRANSLATIONS = 3
+  let runningTranslations = 0
+  const translationQueue: Array<() => void> = []
+
+  /** 取一个并发槽；满了就排队，被唤醒时槽位由释放方直接转交 */
+  async function acquireSlot(onQueued: () => void): Promise<void> {
+    if (runningTranslations < MAX_CONCURRENT_TRANSLATIONS) {
+      runningTranslations += 1
+      return
+    }
+    onQueued()
+    await new Promise<void>((resolve) => translationQueue.push(resolve))
+  }
+
+  /** 释放并发槽：有人排队就把槽交出去（running 不变），没人排队才真正归还 */
+  function releaseSlot(): void {
+    const next = translationQueue.shift()
+    if (next) {
+      next()
+      return
+    }
+    runningTranslations = Math.max(0, runningTranslations - 1)
+  }
 
   /** 载入某书全部译文；期间换书则丢弃本次结果 */
   async function load(bookId: number): Promise<void> {
@@ -50,11 +85,6 @@ export const useAiTranslationStore = defineStore('aiTranslation', () => {
 
   function endSelect(): void {
     selecting.value = false
-  }
-
-  /** 结果回来时该框是否还该渲染：换书 / 已删除 pending 都视为失效 */
-  function isLive(bookId: number, key: string): boolean {
-    return activeBookId.value === bookId && pending.value.some((p) => p.key === key)
   }
 
   function findRecord(id: number): AiTranslationRecord | undefined {
@@ -81,8 +111,79 @@ export const useAiTranslationStore = defineStore('aiTranslation', () => {
   }
 
   /**
+   * 整页批量翻译：一次请求拿回「多处文字 + 各自位置」，再逐条落库。
+   * 与逐框点选的区别只在请求形态；落库仍走同一条 ai:save，覆盖层不需要区分来源。
+   * 语义是「重译这一页」：先清掉本页旧记录，避免重复点击后译文叠在一起。
+   * @returns empty=true 表示模型判定整页无字（合法结果，不报错）
+   */
+  async function translateWholePage(args: {
+    page: number
+    canvas: HTMLCanvasElement
+    bookTitle: string
+  }): Promise<{ saved: number; empty: boolean }> {
+    const bookId = activeBookId.value
+    if (bookId == null) return { saved: 0, empty: false }
+    // 整页导出比框选需要更大分辨率：长边给到 1600，否则对白字会被压糊
+    const imageBase64 = cropPageToJpegBase64(
+      args.canvas,
+      { x: 0, y: 0, w: 1, h: 1 },
+      PAGE_TRANSLATE_MAX_SIDE
+    )
+    if (!imageBase64) return { saved: 0, empty: false }
+
+    pageBusy.value = args.page
+    try {
+      const reply = await ipc.ai.translatePage({
+        bookId,
+        page: args.page,
+        bookTitle: args.bookTitle,
+        imageBase64,
+      })
+      if (activeBookId.value !== bookId) return { saved: 0, empty: false }
+      if (reply.blocks.length === 0) return { saved: 0, empty: true }
+
+      // 重译语义：本页旧记录先清掉（整页翻译的结果覆盖手动框选的结果）
+      const stale = records.value.filter((r) => r.page === args.page)
+      for (const rec of stale) {
+        await ipc.ai.remove(rec.id).catch(() => undefined)
+      }
+      if (activeBookId.value !== bookId) return { saved: 0, empty: false }
+      const staleIds = new Set(stale.map((r) => r.id))
+      records.value = records.value.filter((r) => !staleIds.has(r.id))
+
+      let saved = 0
+      for (const block of reply.blocks) {
+        if (activeBookId.value !== bookId) break
+        try {
+          const rec = await ipc.ai.save({
+            bookId,
+            page: args.page,
+            rect: { x: block.x, y: block.y, w: block.w, h: block.h },
+            text: block.text,
+            fontRatio: block.fontRatio,
+            collapsed: false,
+          })
+          insertRecord(rec)
+          saved += 1
+        } catch (e) {
+          // 单块落库失败不中断其余块：宁可少一条译文，也不要整页白跑
+          console.warn('[ai] 整页翻译单块落库失败', e)
+        }
+      }
+      return { saved, empty: false }
+    } finally {
+      if (pageBusy.value === args.page) pageBusy.value = null
+    }
+  }
+
+  /**
    * 框选 → 裁图 → 请求翻译 → 落库。
-   * await 之后一律先校验 activeBookId 与 pending key：切书 / 离开阅读页 / 点删除后静默丢弃。
+   *
+   * 三条与旧实现的差别，都为了「连续框选 + 允许翻页」这个组合：
+   * 1. 不再因翻页作废结果。旧实现要求 pending 里还有这个 key，而翻页会 prune 掉它，
+   *    于是一次已经付过费的翻译被白白丢弃。现在只认「还在同一本书」，翻页照常落库。
+   * 2. 并发上限 3，超出的排到 queued，避免一页七八个框一起打接口。
+   * 3. pending 框在落库后才移除（无论当前停在哪一页），切回上一页即可看到译文。
    */
   async function selectRect(args: {
     page: number
@@ -98,21 +199,29 @@ export const useAiTranslationStore = defineStore('aiTranslation', () => {
     const key = `p${args.page}-${++pendingSeq}`
     pending.value.push({ key, page: args.page, rect: args.rect, status: 'loading' })
 
+    await acquireSlot(() => {
+      const box = pending.value.find((p) => p.key === key)
+      if (box) box.status = 'queued'
+    })
+
     try {
+      // 排队期间换了书：这本书的记录已经整体作废，链接口都不必调
+      if (activeBookId.value !== bookId) return
+      const box = pending.value.find((p) => p.key === key)
+      if (box) box.status = 'loading'
+
       const reply = await ipc.ai.translate({
         bookId,
         page: args.page,
         bookTitle: args.bookTitle,
         imageBase64,
       })
-      if (!isLive(bookId, key)) {
-        console.info('[ai] 翻译结果已失效，丢弃', key)
-        return
-      }
+      // 换书才丢弃；翻页不丢——records 自带 page，切回去就能看到
+      if (activeBookId.value !== bookId) return
       // 图内无文字是合法结果：留灰色兜底框，不落库
       if (!reply.text) {
-        const box = pending.value.find((p) => p.key === key)
-        if (box) box.status = 'empty'
+        const empty = pending.value.find((p) => p.key === key)
+        if (empty) empty.status = 'empty'
         return
       }
       const saved = await ipc.ai.save({
@@ -123,19 +232,18 @@ export const useAiTranslationStore = defineStore('aiTranslation', () => {
         fontRatio: reply.fontRatio,
         collapsed: false,
       })
-      if (!isLive(bookId, key)) {
-        console.info('[ai] 译文已落库但页面已切换，不再渲染', key)
-        return
-      }
+      if (activeBookId.value !== bookId) return
       pending.value = pending.value.filter((p) => p.key !== key)
       insertRecord(saved)
     } catch (e) {
-      if (!isLive(bookId, key)) return
+      if (activeBookId.value !== bookId) return
       const box = pending.value.find((p) => p.key === key)
       if (box) {
         box.status = 'error'
         box.message = localizeError(e)
       }
+    } finally {
+      releaseSlot()
     }
   }
 
@@ -251,13 +359,14 @@ export const useAiTranslationStore = defineStore('aiTranslation', () => {
     }
   }
 
-  /** 换书 / 离开阅读页：清空并作废在途请求（activeBookId 置空使 isLive 恒假） */
+  /** 换书 / 离开阅读页：清空并作废在途请求（activeBookId 置空后迟到的结果一律丢弃） */
   function reset(bookId: number | null): void {
     activeBookId.value = bookId
     records.value = []
     pending.value = []
     selecting.value = false
     hiddenAll.value = false
+    pageBusy.value = null
   }
 
   return {
@@ -266,10 +375,12 @@ export const useAiTranslationStore = defineStore('aiTranslation', () => {
     selecting,
     hiddenAll,
     activeBookId,
+    pageBusy,
     load,
     beginSelect,
     endSelect,
     selectRect,
+    translateWholePage,
     setCollapsed,
     applyResize,
     applyMove,

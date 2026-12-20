@@ -2,7 +2,7 @@
 
 # 📚 IReader
 
-**A fully offline local manga reader (PDF / EPUB / CBZ / MOBI)**
+**A fully offline local manga reader (PDF / EPUB / CBZ / MOBI / image folders)**
 
 Import · Collections · Immersive reading · Resume where you left off — your manga collection belongs to your computer alone
 
@@ -19,30 +19,51 @@ Import · Collections · Immersive reading · Resume where you left off — your
 
 *Library home — import, search, sorting and collections at a glance*
 
+</div>
+
 ---
 
-**About this fork**: a **modified version** of [hi-done/ireader](https://github.com/hi-done/ireader)
-(MIT), based on upstream `v2.0.0`. Author of the original project: **hi-done** —
-<https://github.com/hi-done/ireader>.
+## 🚀 What's new in v2.2.0 (since v2.1.0)
 
-In one sentence: this fork adapts the reader to **`nhentai-jmcomic-downloader`**
-(the downloader keeps evolving, so some issues are fixed as it updates), and the **pages and
-layout were redone to my own taste**. Once the downloader iteration is finished I will keep
-working on the reader, focusing on **backgrounds and the bookshelf**.
+> This is a major release: library organization, reading experience, AI translation, metadata and automatic folder syncing all got a substantial upgrade. Here is what changed since v2.1.0.
 
-What changed: [`CHANGES.md`](./CHANGES.md); every change is annotated inline with
-`[新增]` / `[改动]`. The feature docs below are upstream's original text.
+### 🗂️ Library & folders
 
-| Kind | Count | Summary |
-| --- | --- | --- |
-| New source | 4 files + 3 tests | Image-folder comics (one folder = one book), gallery `info.json` metadata, custom background image |
-| Modified source | 25 files | Wiring for the `dir` format, folder-based import, glass book cards, floating capsule header, right-aligned settings |
-| New docs | 3 files | [`CHANGES.md`](./CHANGES.md), [`UPSTREAM.md`](./UPSTREAM.md), [`NOTICE`](./NOTICE) |
-| Line endings only | 15 files | No content change, they only show up in diffs |
+- **Silent folder watching** — Add a "container folder" that holds many manga folders/files and IReader will silently scan it every time the app starts: new manga are added automatically, deleted ones are removed, and renamed/moved ones keep their book id (so reading progress, stats, translations, collections, spaces and covers are preserved). Importing such a container folder automatically puts it on the silent list; a single manga image folder is not added. While running, `fs.watch` triggers a debounced rescan, with a 5-minute fallback and a 2.2-second "still copying" guard so half-downloaded files are not imported early. Manage it in **Settings → More → Silent** (scan now, remove from silent list, add again).
+- **Spaces** — New left sidebar for Spaces: create, rename and delete spaces; assign collections or standalone files to a space in bulk, with search, batch move and batch unassign. Built-in "All files" and "Finished" views are always available.
+- **Recent reading drawer** — A new drawer on the left side of the home page shows recently read books in order with cover, progress and time; click any item to continue reading.
+- **Auto-hide finished books** — Books read to the last page can be hidden from the home page automatically while still findable by search; a "Finished" entry appears in the sidebar so they can be viewed anytime, and turning the option off brings everything back immediately.
+- **Global title filter** — **Settings → More → Title filter** lets you independently strip `[square brackets]`, `(parentheses)` / full-width `（parentheses）` and `【lenticular brackets】` from displayed titles, with a live preview. It only affects displayed names on cards/collections; stored titles, search and sorting are untouched.
+- **ComicInfo.xml metadata** — Imported CBZ files now read `ComicInfo.xml` inside the archive (Series, Number, Writer, summary, page count, manga direction); series and volume are stored, volume is shown on cards and search also matches series. Existing libraries are backfilled in small batches (up to 40 books per launch) without re-importing.
+- **Batch management improvements** — Settings → Data → Batch manage now supports search, filtering by location, batch selection and batch removal (record only or delete files too); image-folder manga keeps its folder when removed.
 
-Per-file detail (what changed and where): **[`CHANGES.md`](./CHANGES.md)**
+### 📖 Reading experience
 
-</div>
+- **Smart reading direction (new default)** — Layout is chosen from actual page shapes: long/strip pages use top→bottom continuous scrolling while regular pages use horizontal page turns. The page-shape map is cached in the database (only image headers are read, no full decode); runs shorter than 3 pages are merged into neighbours so a book does not flip back and forth; once the user manually picks a direction for a book, it is never auto-changed again. Settings offers Smart / Left→right / Right→left / Top→bottom.
+- **Smart resolution zoom (new default)** — The whole page is always fully visible with no cropping. In double-page mode each page is scaled independently inside its own half-screen box; ultra-long strips degrade to fit-width automatically; vertical scrolling uses fit-width.
+- **In-page resume for long strips** — Vertical mode also stores the in-page scroll offset (one long page can span several screens) and saves it about 1 second after scrolling stops, so reopening returns to the exact screen instead of the page top.
+- **Sharpness fixes & large-canvas protection** — Fixes bitmap ratio, page scaling and sub-pixel alignment in windowed mode, adds a sharpness self-check; when a canvas edge would exceed 16384px, DPR is lowered automatically so huge strips never turn blank.
+- **Return anchor** — Returning from a book to the library/collection restores the previous grid scroll position; with auto-hide finished enabled, the next card naturally takes the removed card's place.
+- **Paged image EPUB** — Image-based EPUBs (multiple images packed into one XHTML document) are detected and flattened into a one-image-per-page virtual page map, reusing the same canvas paging pipeline as CBZ (single/double page, zoom, direction, animation, AI translation); text EPUBs keep epub.js flow layout with font-size controls.
+- **Reader polish** — Page-type hints, smart-fit long-page notice, preserved in-row order for vertical spreads and long-page scroll progress restore.
+
+### 🪄 AI translation
+
+- **Whole-page translation** — Besides manual box selection, "Translate page" sends one request to detect multiple text blocks and return their rectangles and font ratios (up to 40 blocks), creating draggable/resizable/collapsible/deletable translation boxes automatically; vertical mode shows a hint to switch to horizontal pages.
+- **Custom prompts** — Both selection-translation and whole-page prompts are editable in **Settings → Data → AI extensions**, with `{{title}}` and `{{lang}}` placeholders and a reset-to-default action; prompts are limited to 8000 characters and take effect after saving.
+- OpenAI-compatible and Anthropic-compatible endpoints, multiple model profiles, connection testing and per-book/per-page translation persistence remain supported.
+
+### 🎨 UI & settings
+
+- Added the Space sidebar, Recent reading drawer and a "More" group in Settings (Silent / Title filter); the About update panel now embeds current version, check-for-updates, collapsible release notes, download progress and restart-to-install.
+- Chinese / English / Japanese strings were extended for all new features.
+- Glass visual language continues across the new sidebar, drawer, floating capsule header and custom full-window background.
+
+### 🗄️ Data & stability
+
+- Database migrations advanced from v8 to **v13** (v9 page shapes/layout policy, v10 vertical scroll offset, v11 ComicInfo series/volume, v12 spaces, v13 silent watch roots); all additive, existing libraries upgrade without data loss.
+- Automated tests expanded to **686 cases across 45 test files**, covering watch scan/diff, EPUB page maps, image header parsing, smart layout, canvas geometry, return anchor, title filter and recent reading.
+- Hardened import scanning, cover queue, reading progress, update-check URLs and dependency setup.
 
 ---
 
@@ -57,64 +78,6 @@ Per-file detail (what changed and where): **[`CHANGES.md`](./CHANGES.md)**
 - 🗂️ **Collections** — organize manga by series; a book belongs to exactly one collection at a time; import straight into a collection, or fuzzy-search from the home page and select all
 - 📊 **Reading stats** — total time, today's reading and streak at a glance, with 7 / 30-day bar charts and a book ranking; time is tracked automatically and the ranking switches between today / all time
 - ⚡ **Smooth rendering** — offscreen canvas rendering plus an LRU bitmap cache for millisecond cache hits; dragging the slider across pages costs zero rendering, and adjacent spreads are prefetched in the background
-
-## 🔖 What I changed (vs upstream `v2.0.0`)
-
-Each change is annotated right next to the code: `// [新增] …` (added) or `// [改动] …` (changed),
-and `<!-- [新增] … -->` inside Vue templates. Open any file and scroll to the change;
-see [`CHANGES.md`](./CHANGES.md) for the grouped summary.
-
-### 🆕 New features (4 source files + 3 tests)
-
-| File | Kind | What was added on top of v2.0.0 |
-| --- | --- | --- |
-| `electron/services/dirService.ts` | 新增 | **Image-folder comics**: one folder = one book, natural page order, per-page reads, volume sub-folder hoisting |
-| `electron/services/libraryScan.ts` | 新增 | **Import scan**: a folder with images is one book, otherwise recurse; skips hidden dirs / `__MACOSX` / symlinks |
-| `electron/services/galleryInfo.ts` | 新增 | **Gallery `info.json`**: title from `full_title` only (zh > ja > original), author auto-collection, `gallery_id` dedupe |
-| `electron/services/backgroundService.ts` | 新增 | **Custom background image**: copied into `userData/backgrounds`, served via `ireader://background/{name}` |
-| `dirService.test.ts` · `libraryScan.test.ts` · `galleryInfo.test.ts` | 新增 | Unit tests for the above |
-
-### ✏️ Main process (10 files)
-
-| File | Kind | What changed |
-| --- | --- | --- |
-| `shared/types.ts` | 改动 | `BookFormat` gains `'dir'`; new `PagedImageFormat`, `Book.author`, `Settings.background` |
-| `electron/services/protocol.ts` | 改动 | New `ireader://dir/{id}/{page}` and `ireader://background/{name}`; paged-image serving unified |
-| `electron/services/libraryService.ts` | 改动 | Import goes through the scanner; image page counts stored; `dir` delete keeps the folder; empty author collections pruned |
-| `electron/db/database.ts` | 改动 | Migration **v8**: `author_key` / `author_name` / `gallery_id` |
-| `electron/db/repos/booksRepo.ts` | 改动 | Author columns, `findByGalleryId()`, `countByCollection()` |
-| `electron/db/repos/collectionsRepo.ts` | 改动 | `author_key`, `findByAuthorKey()`, `listAutoCreated()` |
-| `electron/ipc/handlers.ts` | 改动 | Import dialog now multi-folder; `background:choose` / `background:reset` |
-| `electron/preload.ts` | 改动 | `pickFolder()` returns multiple paths; `background.choose()` |
-| `electron/main.ts` | 改动 | `initBackgroundService(userDataDir)` at startup |
-| `electron/services/appLocale.ts` | 改动 | Image file-dialog filter names (3 locales) |
-
-### ✏️ Renderer (13 files)
-
-| File | Kind | What changed |
-| --- | --- | --- |
-| `src/services/imagePage.ts` · `pageThumbnail.ts` · `coverQueue.ts` | 改动 | Recognize the new `dir` format |
-| `src/stores/reader.ts` | 改动 | Opens `dir` through the image-page pipeline |
-| `src/services/ipc.ts` | 改动 | `background.choose()` wiring |
-| `src/views/LibraryManageView.vue` | 改动 | Shows "Image folder"; delete toast says "folder kept" |
-| `src/i18n/locales/{zh-CN,en,ja}.ts` | 改动 | New strings for background image / `importFiles` / `dir` |
-| `libraryList.test.ts` · `libraryManage.test.ts` | 改动 | Tests follow the new format |
-
-### 🎨 UI (8 files)
-
-| File | Kind | What changed |
-| --- | --- | --- |
-| `src/views/LibraryView.vue` | 改动 | Hero removed; import entry moved into the header; floating capsule bar aligned to scrollbar width |
-| `src/components/library/BookCard.vue` | 改动 | Whole-card glass; transparent title base; **never `overflow:hidden`** (Chromium grid bug) |
-| `src/components/library/CollectionCard.vue` | 改动 | Same baseline height as book cards |
-| `src/components/ui/CardTip.vue` | 改动 | Liquid-glass tooltip (`backdrop-filter: blur(18px)`) |
-| `src/style.css` | 改动 | `--page-bg-image`, `--tip-*` glass tokens, capsule `.page-head`, `--hero-veil` removed |
-| `src/theme.ts` | 改动 | Rewrites `--page-bg-image` from settings |
-| `src/views/SettingsView.vue` | 改动 | New "Background image" row; settings panel right-aligned |
-| `AiConfigView.vue` · `ReadingStatsView.vue` | 改动 | Background layer only (1 line each) |
-
-> **15 files** only had their line endings normalized (CRLF→LF): no content change.
-> See [`CHANGES.md`](./CHANGES.md).
 
 ## 🖼 Screenshots
 
@@ -369,14 +332,6 @@ git push origin vx.y.z              # push the tag alone to trigger a new build
 Manual local build (fallback): run `npm run build`, then
 `gh release create v<version> "release/<version>/IReader-<version>-mac.dmg" --title "v<version>" --notes "release notes"`.
 
-## 📄 License & Credits
+## 📄 License
 
 Released under the [MIT](./LICENSE) license.
-
-- **Upstream author**: [hi-done](https://github.com/hi-done)
-- **Upstream project**: <https://github.com/hi-done/ireader> (MIT, this repository is based on `v2.0.0`)
-- **What changed**: [CHANGES.md](./CHANGES.md) — file-by-file list
-
-This repository is a **modified version** (derivative work) of the upstream project, not the
-official upstream repository. The upstream copyright and license notice is in
-[LICENSE](./LICENSE); the list of changes made here is in [UPSTREAM.md](./UPSTREAM.md).

@@ -16,6 +16,50 @@
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-grey?style=flat-square)
 ---
 
+## 🖼 界面截图
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="pics/feat-05-library-light.png" alt="文库主页 · 浅色" /><br/>
+      <sub><b>文库主页 · 浅色</b> — 顶部工具栏集成搜索、导入、排序、新建合集与设置；合集以堆叠书卡呈现，连载显示阅读进度</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="pics/feat-06-library-dark.png" alt="文库主页 · 深色" /><br/>
+      <sub><b>文库主页 · 深色</b> — 深色主题下的文库，封面在暗色背景上更突出</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="pics/feat-07-library-spaces.png" alt="空间侧栏" /><br/>
+      <sub><b>空间侧栏</b> — 左侧固定提供「全部文件」与「已看完」，可随时收起</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="pics/feat-08-recent-drawer.png" alt="最近阅读抽屉" /><br/>
+      <sub><b>最近阅读抽屉</b> — 按最近阅读顺序显示封面、进度与时间，点一下直接继续阅读</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="pics/feat-09-collection-3d.png" alt="合集页 · 继续阅读" /><br/>
+      <sub><b>合集页 · 继续阅读</b> — 右侧 3D 书脊侧栏展示合集内最近阅读的一本，可切换上一本 / 下一本</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="pics/feat-10-settings.png" alt="设置" /><br/>
+      <sub><b>设置</b> — 阅读偏好、外观与语言（主题 / 语言 / 背景图片）、数据与工具分组呈现</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="pics/feat-11-library-empty.png" alt="空文库" /><br/>
+      <sub><b>空文库</b> — 第一次打开时的引导：导入书籍 / 导入文件</sub>
+    </td>
+    <td width="50%"></td>
+  </tr>
+</table>
+
+---
+
 ## 🚀 v2.2.0 更新内容（相对 v2.1.0）
 
 > 这一版不只是一次小修小补：书库组织、阅读体验、AI 翻译、元数据与目录同步都做了系统升级。下面是相对 v2.1.0 的主要变化。

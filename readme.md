@@ -19,7 +19,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-F0C929?style=flat-square)](./LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-grey?style=flat-square)
 
-[📸 界面实拍](#-界面实拍) · [✨ 功能亮点](#-功能亮点) · [📥 下载安装](#-下载安装) · [⌨️ 快捷键](#-快捷键) · [🧭 架构](#-架构)
+[📸 界面实拍](#-界面实拍) · [✨ 功能亮点](#-功能亮点) · [📥 下载安装](#-下载安装) · [⌨️ 快捷键](#%EF%B8%8F-快捷键) · [🧭 架构](#-架构)
 
 </div>
 

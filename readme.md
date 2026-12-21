@@ -16,47 +16,67 @@
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-grey?style=flat-square)
 ---
 
-## 🖼 界面截图
+## 📸 界面实拍
+
+> 没有效果图，全是 IReader 真实窗口截下来的。按「打开 → 用起来」的顺序往下看。
+
+<p align="center">
+  <img src="pics/feat-05-library-light.png" width="100%" alt="浅色主页" /><br/>
+  <sub>☀️ <b>浅色主页</b> —— 打开就是这一屏：书卡排开，合集叠成一摞还标着本数，连载直接给进度</sub>
+</p>
 
 <table>
   <tr>
-    <td width="50%" align="center">
-      <img src="pics/feat-05-library-light.png" alt="文库主页 · 浅色" /><br/>
-      <sub><b>文库主页 · 浅色</b> — 顶部工具栏集成搜索、导入、排序、新建合集与设置；合集以堆叠书卡呈现，连载显示阅读进度</sub>
+    <td width="40%" valign="middle">
+      <h3>🌙 深色主页</h3>
+      <p>同一套排版换成深色，封面在暗底上更跳，晚上看不刺眼。</p>
     </td>
-    <td width="50%" align="center">
-      <img src="pics/feat-06-library-dark.png" alt="文库主页 · 深色" /><br/>
-      <sub><b>文库主页 · 深色</b> — 深色主题下的文库，封面在暗色背景上更突出</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="pics/feat-07-library-spaces.png" alt="空间侧栏" /><br/>
-      <sub><b>空间侧栏</b> — 左侧固定提供「全部文件」与「已看完」，可随时收起</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="pics/feat-08-recent-drawer.png" alt="最近阅读抽屉" /><br/>
-      <sub><b>最近阅读抽屉</b> — 按最近阅读顺序显示封面、进度与时间，点一下直接继续阅读</sub>
+    <td width="60%">
+      <img src="pics/feat-06-library-dark.png" width="100%" alt="深色主页" />
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center">
-      <img src="pics/feat-09-collection-3d.png" alt="合集页 · 继续阅读" /><br/>
-      <sub><b>合集页 · 继续阅读</b> — 右侧 3D 书脊侧栏展示合集内最近阅读的一本，可切换上一本 / 下一本</sub>
+    <td width="60%">
+      <img src="pics/feat-07-library-spaces.png" width="100%" alt="空间侧栏" />
     </td>
-    <td width="50%" align="center">
-      <img src="pics/feat-10-settings.png" alt="设置" /><br/>
-      <sub><b>设置</b> — 阅读偏好、外观与语言（主题 / 语言 / 背景图片）、数据与工具分组呈现</sub>
+    <td width="40%" valign="middle">
+      <h3>🧭 空间</h3>
+      <p>书多了就分空间。左侧常驻「全部文件」和「已看完」，不用了点箭头收起来。</p>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center">
-      <img src="pics/feat-11-library-empty.png" alt="空文库" /><br/>
-      <sub><b>空文库</b> — 第一次打开时的引导：导入书籍 / 导入文件</sub>
+    <td width="40%" valign="middle">
+      <h3>🕘 最近阅读</h3>
+      <p>点工具栏上的时钟，最近读过的书按时间排开：封面、页数、读到哪一页、多久之前读的都写着，点一下接着读。</p>
     </td>
-    <td width="50%"></td>
+    <td width="60%">
+      <img src="pics/feat-08-recent-drawer.png" width="100%" alt="最近阅读抽屉" />
+    </td>
+  </tr>
+  <tr>
+    <td width="60%">
+      <img src="pics/feat-09-collection-3d.png" width="100%" alt="合集页 · 继续阅读" />
+    </td>
+    <td width="40%" valign="middle">
+      <h3>📚 合集 · 3D 继续阅读</h3>
+      <p>点进合集，几本一字排开，顶部能重命名、添加、解散；右侧 3D 书脊标着上次读到「第 5 话」，上一本 / 下一本随手翻。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="40%" valign="middle">
+      <h3>⚙️ 设置</h3>
+      <p>分成「阅读偏好 / 外观与语言 / 数据与工具」三组。主题深浅、界面语言、背景图都在「外观与语言」里调。</p>
+    </td>
+    <td width="60%">
+      <img src="pics/feat-10-settings.png" width="100%" alt="设置" />
+    </td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="pics/feat-11-library-empty.png" width="72%" alt="空文库" /><br/>
+  <sub>📭 <b>空文库</b> —— 库里什么都没有的时候，就一句话、两个按钮：导入书籍 / 导入文件</sub>
+</p>
 
 ---
 

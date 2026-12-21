@@ -11,7 +11,13 @@ import type {
 } from '../../shared/types'
 import { ipc } from '../services/ipc'
 import { appLocale } from '../i18n'
-import { filterCollectionsByKeyword, filterLibraryBySpace, sortBooks, sortCollections } from '../services/libraryList'
+import {
+  filterCollectionsByKeyword,
+  filterLibraryBySpace,
+  matchesKeyword,
+  sortBooks,
+  sortCollections,
+} from '../services/libraryList'
 
 const SORT_PREF_KEY = 'ireader.sort'
 const ACTIVE_SPACE_KEY = 'ireader.activeSpaceId'
@@ -47,15 +53,6 @@ function loadActiveSpaceId(): SpaceSelection {
     // 读取失败回到「全部文件」
   }
   return null
-}
-
-/** 单本书是否命中关键字（标题 / 作者 / 系列名，均忽略大小写） */
-function matchesKeyword(book: Book, kw: string): boolean {
-  return (
-    book.title.toLowerCase().includes(kw) ||
-    (book.author ?? '').toLowerCase().includes(kw) ||
-    (book.series ?? '').toLowerCase().includes(kw)
-  )
 }
 
 export const useLibraryStore = defineStore('library', () => {
@@ -265,10 +262,15 @@ export const useLibraryStore = defineStore('library', () => {
     }, 300)
   }
 
+  /**
+   * 订阅 library:changed。整个应用只有 App.vue 持有这一个订阅（应用级生命周期）；
+   * 页面级组件不要调用 unsubscribeChanges()，否则会把其它页面（尤其是 KeepAlive 的文库页）
+   * 的监听一起摘掉。函数本身保持幂等，供启动和意外重挂载兜底。
+   */
   function subscribeChanges() {
     if (unsubscribe) return
     unsubscribe = ipc.library.onChanged((payload) => {
-      // 结构变化（增 / 删 / 改名移动更新 / 空间归属）立即刷新，保证列表与空间归属即时一致；封面就绪 / 缺失校验走合并窗口
+      // 结构变化（增 / 删 / 改名移动更新 / 空间归属）立即刷新，保证列表与空间归属即时一致
       if (
         payload.type === 'added' ||
         payload.type === 'removed' ||
@@ -278,10 +280,29 @@ export const useLibraryStore = defineStore('library', () => {
         void refresh({ silent: true })
         return
       }
+      // 封面就绪：直接把这张封面补到对应书卡上，立刻可见。
+      // 不再只靠 300ms 合并全量刷新——导入几百本时封面逐张就绪，全量刷新互相挤兑、
+      // 旧快照还可能把刚补上的封面盖回去，表现就是「封面迟迟不出来，下次导入才显示」。
+      if (payload.type === 'coverReady') {
+        const covers = payload.covers
+        if (covers && covers.length) {
+          // 作废可能在途的旧快照刷新，避免它落地时把刚补上的封面又盖回 null
+          refreshSequence++
+          const byId = new Map(covers.map((c) => [c.id, c]))
+          books.value = books.value.map((b) => {
+            const c = byId.get(b.id)
+            if (!c) return b
+            return { ...b, coverUrl: c.coverUrl, totalPages: c.totalPages || b.totalPages }
+          })
+          // 封面落库只改 cover_path / total_pages，已由本次 patch 覆盖，无需再做全量刷新
+          return
+        }
+      }
       scheduleCoalescedRefresh()
     })
   }
 
+  /** 仅由 App.vue 在应用卸载时调用；不要从页面 onUnmounted 里调用 */
   function unsubscribeChanges() {
     unsubscribe?.()
     unsubscribe = null

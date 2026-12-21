@@ -4,6 +4,7 @@ import {
   compareTitles,
   filterCollectionsByKeyword,
   filterLibraryBySpace,
+  matchesKeyword,
   sortBooks,
   sortCollections,
   titleCollator,
@@ -213,6 +214,17 @@ describe('filterCollectionsByKeyword', () => {
     expect(ids(filterCollectionsByKeyword(collections, books, '火影'))).toEqual([2])
   })
 
+  it('集内书的作者 / 系列名命中时也保留所属合集（与书库搜索同口径）', () => {
+    const withMeta = [
+      book({ id: 10, title: '海贼王', collectionId: 1, author: '尾田荣一郎', series: 'ONE PIECE' }),
+      book({ id: 11, title: '火影忍者', collectionId: 2, author: '岸本齐史', series: 'NARUTO' }),
+    ]
+    expect(ids(filterCollectionsByKeyword(collections, withMeta, '尾田'))).toEqual([1])
+    expect(ids(filterCollectionsByKeyword(collections, withMeta, 'naruto'))).toEqual([2])
+    // 只命中的是组内书时，合集仍应保留入口；未命中组的书不会误留
+    expect(ids(filterCollectionsByKeyword(collections, withMeta, '不存在的词'))).toEqual([])
+  })
+
   it('空关键字或纯空格时返回全部合集', () => {
     expect(ids(filterCollectionsByKeyword(collections, books, ''))).toEqual([1, 2])
     expect(ids(filterCollectionsByKeyword(collections, books, '   '))).toEqual([1, 2])
@@ -227,6 +239,27 @@ describe('filterCollectionsByKeyword', () => {
     const result = filterCollectionsByKeyword(collections, books, '')
     expect(result).not.toBe(collections)
     expect(ids(collections)).toEqual([1, 2])
+  })
+})
+
+describe('matchesKeyword - 书库搜索统一口径', () => {
+  const item = book({
+    id: 1,
+    title: 'ONE PIECE 海贼王',
+    author: '尾田荣一郎',
+    series: 'ONE PIECE',
+  })
+
+  it('标题 / 作者 / 系列名统一大小写不敏感匹配', () => {
+    expect(matchesKeyword(item, '海贼')).toBe(true)
+    expect(matchesKeyword(item, '尾田')).toBe(true)
+    expect(matchesKeyword(item, '  one piece  ')).toBe(true)
+    expect(matchesKeyword(item, 'naruto')).toBe(false)
+  })
+
+  it('空关键字视为命中（调用方只在非空搜索时使用）', () => {
+    expect(matchesKeyword(item, '')).toBe(true)
+    expect(matchesKeyword(item, '   ')).toBe(true)
   })
 })
 

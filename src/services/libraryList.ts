@@ -22,6 +22,18 @@ export function compareTitles(a: string, b: string, locale: AppLocale): number {
   return titleCollator(locale).compare(a, b)
 }
 
+/** 单本书是否命中关键字（标题 / 作者 / 系列名，均忽略大小写与首尾空格） */
+export function matchesKeyword(
+  book: Pick<Book, 'title' | 'author' | 'series'>,
+  keyword: string
+): boolean {
+  const needle = keyword.trim().toLowerCase()
+  if (!needle) return true
+  return [book.title, book.author ?? '', book.series ?? ''].some((text) =>
+    text.toLowerCase().includes(needle)
+  )
+}
+
 /** 排序比较所需的字段集合（Book 结构天然满足） */
 interface SortableItem {
   title: string
@@ -125,7 +137,9 @@ export function filterCollectionsByKeyword(
   // 先单遍聚合「有书名命中的合集」，避免每个合集都全量扫描书列表
   const hit = new Set<number>()
   for (const book of allBooks) {
-    if (book.collectionId != null && book.title.toLowerCase().includes(kw)) {
+    // 与书库搜索同口径：标题 / 作者 / 系列名命中都要保留所属合集，
+    // 否则“搜作者/系列能搜到书，却因合集被过滤掉而整本看不到”。
+    if (book.collectionId != null && matchesKeyword(book, kw)) {
       hit.add(book.collectionId)
     }
   }

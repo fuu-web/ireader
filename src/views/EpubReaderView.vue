@@ -528,6 +528,8 @@ async function applyDirection(next: Direction): Promise<void> {
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', onResize)
+  // 关窗口不会走 Vue 的 onBeforeUnmount；补一次防抖进度落盘，避免最后 1 秒内翻页/滚动丢失
+  window.addEventListener('beforeunload', onBeforeUnload)
   if (isDev) {
     diagTimer = setInterval(() => {
       // 封面策略日志（[cover]/open 行）在前，需全部显示，仅截掉过多的通用渲染日志
@@ -547,6 +549,7 @@ watch(
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('resize', onResize)
+  window.removeEventListener('beforeunload', onBeforeUnload)
   if (diagTimer) clearInterval(diagTimer)
   if (hideTimer) clearTimeout(hideTimer)
   stopAiBoxLoop()
@@ -559,6 +562,11 @@ onBeforeUnmount(() => {
   ai.reset(null) // 作废在途翻译：离开阅读页后返回的结果不再渲染
   store.close()
 })
+
+/** 关窗口前把尚未防抖落盘的进度补交主进程（beforeunload 里的 IPC invoke 可完成） */
+function onBeforeUnload(): void {
+  store.flushProgress()
+}
 
 // —— 打开串行化（同 PDF 阅读器：快速连点时后一次 open 等前一次完成）——
 let openChain: Promise<void> = Promise.resolve()

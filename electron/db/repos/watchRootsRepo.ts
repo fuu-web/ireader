@@ -77,22 +77,36 @@ export const watchRootsRepo = {
   },
 
   /** 带创建时间的忽略项：文件在「移除」之后又被改过（如下载补全）时忽略要失效 */
-  listIgnores(rootId: number): Array<{ file_path: string; created_at: number }> {
+  listIgnores(
+    rootId: number
+  ): Array<{ file_path: string; created_at: number; gallery_id: string | null }> {
     return getDatabase()
-      .prepare('SELECT file_path, created_at FROM watch_ignores WHERE root_id = ?')
-      .all(rootId) as Array<{ file_path: string; created_at: number }>
+      .prepare('SELECT file_path, created_at, gallery_id FROM watch_ignores WHERE root_id = ?')
+      .all(rootId) as Array<{ file_path: string; created_at: number; gallery_id: string | null }>
   },
 
-  addIgnore(rootId: number, filePath: string, createdAt: number): void {
+  addIgnore(
+    rootId: number,
+    filePath: string,
+    createdAt: number,
+    galleryId: string | null = null
+  ): void {
     getDatabase()
       .prepare(
-        'INSERT OR IGNORE INTO watch_ignores (root_id, file_path, created_at) VALUES (?, ?, ?)'
+        'INSERT OR IGNORE INTO watch_ignores (root_id, file_path, created_at, gallery_id) VALUES (?, ?, ?, ?)'
       )
-      .run(rootId, filePath, createdAt)
+      .run(rootId, filePath, createdAt, galleryId)
   },
 
   removeIgnoreByPath(filePath: string): void {
     getDatabase().prepare('DELETE FROM watch_ignores WHERE file_path = ?').run(filePath)
+  },
+
+  /** 手工重新导入某个画廊：清掉该根内针对它所有副本的旧忽略（用户已显式恢复） */
+  removeIgnoreByGallery(rootId: number, galleryId: string): void {
+    getDatabase()
+      .prepare('DELETE FROM watch_ignores WHERE root_id = ? AND gallery_id = ?')
+      .run(rootId, galleryId)
   },
 
   removeIgnore(rootId: number, filePath: string): void {

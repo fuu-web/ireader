@@ -240,6 +240,16 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
     db.exec('CREATE INDEX IF NOT EXISTS idx_books_watch_root ON books(watch_root_id);')
     db.exec('CREATE INDEX IF NOT EXISTS idx_books_file_key ON books(file_key);')
   },
+
+  // v14: 忽略项记录画廊 id。同一本画廊在静默目录里可能存在两份目录（带空格 / 不带空格命名），
+  // 库里只存一份；用户移除记录时只记了那一条路径，另一份副本下次扫描会被当好书回弹。
+  // 记下 gallery_id 后，同一监视目录内同 gallery 的所有副本一并忽略。
+  (db) => {
+    if (!hasColumn(db, 'watch_ignores', 'gallery_id')) {
+      db.exec('ALTER TABLE watch_ignores ADD COLUMN gallery_id TEXT;')
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_watch_ignores_gallery ON watch_ignores(root_id, gallery_id);')
+  },
 ]
 
 /**

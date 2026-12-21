@@ -412,10 +412,8 @@ function onGridScroll(): void {
     }
   }
   gridScrolling.value = true
-  if (gridScrollTimer) {
-    gridScrollTimer.refresh()
-    return
-  }
+  // 防抖：滚动期间每次都把 150ms 计时重新推后（setTimeout 没有 refresh 方法，之前这里直接抛 TypeError）
+  if (gridScrollTimer) clearTimeout(gridScrollTimer)
   gridScrollTimer = setTimeout(() => {
     gridScrollTimer = null
     // 停下后鼠标已经动过 → 立即结束滚动抑制；冻结卡留到下一次 pointermove 再解冻
@@ -488,14 +486,22 @@ watch(
   }
 )
 
+// 队列结束兜底对账：正常情况下 coverReady 已逐张 patch 到 store，这里再拉一次最终快照，
+// 避免极端时序下某张封面/页数事件丢失后要等手动切页或重启才补齐。
+watch(
+  () => coverQueueState.pending,
+  (pending, previous) => {
+    if (!disposed && previous > 0 && pending === 0) void library.refresh({ silent: true })
+  }
+)
+
 onMounted(async () => {
   // 从 URL 恢复合集视图：阅读器返回时携带 ?collection=<id>（阅读器 goBack 写入）
   const q = route.query.collection
   if (typeof q === 'string' && q && Number.isFinite(Number(q))) {
     activeCollectionId.value = Number(q)
   }
-  // 订阅、量尺、窗口监听都不依赖数据，先挂上，别被下面的 await 拖后
-  library.subscribeChanges()
+  // 书库变更订阅由 App 统一持有（管理页卸载不会再把文库页监听摘掉）；这里只挂量尺和窗口监听
   // 侧栏展开/收起动画期间暂停滚动条重测：ResizeObserver 每帧回调若同步读 offsetWidth/clientWidth
   // 会强制整页立即重排（每帧多一次强制 layout），动画结束后统一补测一次即可
   gridObserver = new ResizeObserver(() => {
@@ -552,7 +558,6 @@ onUnmounted(() => {
   clearSpaceTimers()
   if (spaceSwitchTimer) clearTimeout(spaceSwitchTimer)
   spaceSwitchTimer = null
-  library.unsubscribeChanges()
   window.removeEventListener('resize', measureScrollbar)
   gridObserver?.disconnect()
   gridObserver = null

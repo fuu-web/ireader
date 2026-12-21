@@ -825,6 +825,8 @@ onMounted(async () => {
   // 键盘监听挂 window：绑在 div 上的 keydown 需要焦点，页面刚打开时焦点在 body ，会导致按键全部失效
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', onResize)
+  // 关窗口不会走 Vue 的 onBeforeUnmount；不补这一下，最后 1 秒内的翻页进度会随防抖计时器一起丢掉
+  window.addEventListener('beforeunload', onBeforeUnload)
   // dpr 变化（拖到另一块屏 / 改系统缩放）：resize 不保证触发，需单独监听后按新 dpr 重渲
   stopDprWatch?.()
   stopDprWatch = watchDevicePixelRatio(() => rerenderAfterGeometryChange())
@@ -1000,6 +1002,7 @@ function retryOpen(): void {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('resize', onResize)
+  window.removeEventListener('beforeunload', onBeforeUnload)
   stopDprWatch?.()
   stopDprWatch = null
   if (hideTimer) clearTimeout(hideTimer)
@@ -1019,6 +1022,11 @@ onBeforeUnmount(() => {
   ai.reset(null) // 作废在途翻译：离开阅读页后返回的结果不再渲染
   reader.close()
 })
+
+/** 关窗口前把尚未防抖落盘的进度补交主进程（beforeunload 里的 IPC invoke 可完成） */
+function onBeforeUnload(): void {
+  reader.flushProgress()
+}
 
 // —— 上一本 / 下一本：沿打开时的书单顺序切换 ——
 // 主页打开 = 未分组书按文库排序偏好（与主页网格一致，含搜索过滤）；

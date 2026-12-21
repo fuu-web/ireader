@@ -5,6 +5,7 @@ import { BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell, type IpcMai
 import { libraryService, startMissingScan } from '../services/libraryService'
 import {
   addFolder as addWatchFolder,
+  adoptImportedBooks,
   listFolders as listWatchFolders,
   registerImportedDirs,
   removeFolder as removeWatchFolder,
@@ -242,6 +243,7 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
           payload.collectionId ?? null,
           payload.spaceId ?? null
         )
+        adoptImportedBooks(result.added)
         return result
       }
     )
@@ -443,8 +445,13 @@ export function registerIpcHandlers(getWin: () => BrowserWindow | null): void {
         const book = libraryService.getById(bookId)
         if (!book) throw { code: 'FILE_NOT_FOUND', message: 'book not found' } as AppError
         saveCover(bookId, Buffer.from(image))
-        booksRepo.updateCover(bookId, getCoverUrl(bookId), numPages)
-        notifyLibraryChanged(getWin(), { type: 'coverReady', bookIds: [bookId] })
+        const coverUrl = getCoverUrl(bookId)
+        booksRepo.updateCover(bookId, coverUrl, numPages)
+        notifyLibraryChanged(getWin(), {
+          type: 'coverReady',
+          bookIds: [bookId],
+          covers: [{ id: bookId, coverUrl, totalPages: numPages }],
+        })
       }
     )
   )

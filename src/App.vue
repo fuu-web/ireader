@@ -4,8 +4,14 @@ import { useRoute } from 'vue-router'
 import { initTheme } from './theme'
 import { exitFullscreen, isFullscreen } from './services/fullscreen'
 import { isFullscreenOutsideReader } from './services/fullscreenRoute'
+import { useLibraryStore } from './stores/library'
 
 const route = useRoute()
+const library = useLibraryStore()
+// 书库变更订阅是所有页面共享的应用级能力：只归 App 生命周期所有，并在子页面挂载前就建立，
+// 避免启动扫描 / 首次刷新期间的事件丢失。不能让某个页面（如批量管理）卸载时顺手 unsubscribe，
+// 否则 KeepAlive 的文库页不会重挂载，会丢掉后续所有封面就绪/书库变更事件。
+library.subscribeChanges()
 
 /**
  * 非阅读页的 Esc 兜底：全屏只属于阅读页，其它页面若因系统级原因停在全屏，
@@ -27,7 +33,10 @@ onMounted(() => {
   window.addEventListener('keydown', onGlobalEscape)
 })
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalEscape))
+onBeforeUnmount(() => {
+  library.unsubscribeChanges()
+  window.removeEventListener('keydown', onGlobalEscape)
+})
 </script>
 
 <template>

@@ -39,6 +39,8 @@ export const coverQueueState = reactive<CoverQueueState>({
 })
 
 const queuedIds = new Set<number>()
+/** 生成失败过的书（坏图 / 加密 / 无封面等）：本次会话内不再自动重试，避免每次刷新都重复入队反复报错；重启后自然重试 */
+const failedIds = new Set<number>()
 let running = false
 
 /** 提取 EPUB 封面并转成 JPEG（缩到宽 480；无封面时抛错走占位逻辑） */
@@ -113,7 +115,7 @@ async function processOne(
   title: string,
   format: BookFormat,
   totalPages: number
-): Promise<void> {
+): Promise<boolean> {
   coverQueueState.currentTitle = title
   let task: { destroy: () => Promise<void> } | null = null
   try {
@@ -121,21 +123,23 @@ async function processOne(
       const image = await renderEpubCoverJpeg(`ireader://epub/${bookId}`)
       // EPUB 分页数依赖视口、导入时未知，total_pages 保持 0，进度展示走 percentage
       await ipc.cover.submit(bookId, image, 0)
-      return
+      return true
     }
     if (isPagedImageFormat(format)) {
       const image = await renderImageCoverJpeg(`ireader://${format}/${bookId}/1`)
       // 页数已在导入时按图片页表统计入库，此处回写同值
       await ipc.cover.submit(bookId, image, totalPages)
-      return
+      return true
     }
     const loaded = await loadPdfWithTask(`ireader://pdf/${bookId}`)
     task = loaded.task
     const image = await renderCoverThumbnail(loaded.doc)
     await ipc.cover.submit(bookId, image, loaded.doc.numPages)
+    return true
   } catch (e) {
     // 单本失败（损坏/加密文件、无封面等）：跳过，占位封面，不中断队列；但必须留痕
     console.error(`[coverQueue] 生成封面失败 bookId=${bookId}`, e)
+    return false
   } finally {
     await task?.destroy().catch(() => undefined)
     coverQueueState.currentTitle = null
@@ -144,34 +148,56 @@ async function processOne(
 
 async function drain(): Promise<void> {
   running = true
-  while (queue.length) {
-    const { id, title, format, totalPages } = queue.shift()!
-    queuedIds.delete(id)
-    await processOne(id, title, format, totalPages)
-    coverQueueState.done++
-    coverQueueState.pending = queue.length
+  try {
+    while (queue.length) {
+      const { id, title, format, totalPages } = queue.shift()!
+      // 正在处理的书仍留在 queuedIds 里直到处理完：生成期间只要列表刷新，enqueueCovers 就会
+      // 再次看到它没有封面——提前 delete 会让同一本被重复排进队列，进度回跳、封面反复提交
+      const ok = await processOne(id, title, format, totalPages)
+      queuedIds.delete(id)
+      if (!ok) failedIds.add(id)
+      coverQueueState.done++
+      // 含正在处理的下一本：队列里还有就直接再 +1
+      coverQueueState.pending = queue.length ? queue.length + 1 : 0
+    }
+  } finally {
+    running = false
+    coverQueueState.pending = 0
   }
-  running = false
 }
 
 const queue: { id: number; title: string; format: BookFormat; totalPages: number }[] = []
 
-/** 将书籍加入封面生成队列；已在队列/正在处理的书自动去重 */
+/** 将书籍加入封面生成队列；已在队列/正在处理/本次会话已失败的书自动去重 */
 export function enqueueCovers(
   books: Pick<Book, 'id' | 'title' | 'coverUrl' | 'totalPages' | 'format'>[]
 ): void {
-  const fresh = books.filter((b) => needsCoverGeneration(b) && !queuedIds.has(b.id))
+  if (failedIds.size) {
+    // 已经不在书库里的失败记录清掉（删掉重导同一本时允许重试）
+    const alive = new Set(books.map((b) => b.id))
+    for (const id of failedIds) {
+      if (!alive.has(id)) failedIds.delete(id)
+    }
+  }
+  const fresh = books.filter(
+    (b) => needsCoverGeneration(b) && !queuedIds.has(b.id) && !failedIds.has(b.id)
+  )
   if (!fresh.length) return
 
   for (const b of fresh) {
     queuedIds.add(b.id)
     queue.push({ id: b.id, title: b.title, format: b.format, totalPages: b.totalPages })
   }
-  coverQueueState.pending = queue.length
-  coverQueueState.total = coverQueueState.pending
-  coverQueueState.done = 0
-
-  if (!running) void drain()
+  if (running) {
+    // 运行中追加（后台刷新又发现新书）：接在本轮总量后面，绝不重置 done / 回跳进度
+    coverQueueState.total += fresh.length
+    coverQueueState.pending = queue.length + 1
+  } else {
+    coverQueueState.done = 0
+    coverQueueState.total = fresh.length
+    coverQueueState.pending = fresh.length
+    void drain()
+  }
 }
 
 /** 移除书籍时同步清理队列，避免为已删除的书继续渲染 */
@@ -181,6 +207,7 @@ export function removeFromQueue(bookId: number): void {
   const idx = queue.findIndex((item) => item.id === bookId)
   if (idx !== -1) {
     queue.splice(idx, 1)
-    coverQueueState.pending = queue.length
+    // 正在处理的那本也要计入 pending
+    coverQueueState.pending = queue.length + (running ? 1 : 0)
   }
 }

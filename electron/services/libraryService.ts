@@ -7,7 +7,7 @@ import { booksRepo, type BookRow } from '../db/repos/booksRepo'
 import { collectionsRepo } from '../db/repos/collectionsRepo'
 import { progressRepo, toReadingProgress, type ProgressRow } from '../db/repos/progressRepo'
 import { spacesRepo } from '../db/repos/spacesRepo'
-import { watchRootsRepo } from '../db/repos/watchRootsRepo'
+import { watchRootsRepo, type WatchRootRow } from '../db/repos/watchRootsRepo'
 import type { Book, BookFormat, PagedImageFormat } from '../../shared/types'
 import { isPagedImageFormat } from '../../shared/types'
 import { spaceService } from './spaceService'
@@ -18,6 +18,7 @@ import { countPages as countDirPages } from './dirService'
 import { collectImportCandidates, detectFormat } from './libraryScan'
 import { readGalleryInfo, type GalleryInfo } from './galleryInfo'
 import { readComicInfo } from './comicInfo'
+import { findContainingRoot } from './watchPath'
 import * as logger from './logger'
 import type { WatchSnapshotEntry } from './watchDiff'
 
@@ -99,6 +100,14 @@ function removeSourceFile(filePath: string): void {
       `[libraryService] 删除文件失败：${filePath}（${e instanceof Error ? e.message : String(e)}）`
     )
   }
+}
+
+/** 行没有 watch_root_id（手工导入后尚未被扫描收编）时，按路径找所属静默根 */
+function watchRootIdOf(
+  row: Pick<BookRow, 'watch_root_id' | 'file_path'>,
+  roots: readonly WatchRootRow[]
+): number | null {
+  return row.watch_root_id ?? findContainingRoot(roots, row.file_path)?.id ?? null
 }
 
 /**
@@ -210,6 +219,9 @@ async function insertBookFromCandidate(
   }
   // ComicInfo.xml：只有 CBZ 会带；读不到是常态，绝不影响导入
   const comic = format === 'cbz' ? await readComicInfo(bookPath).catch(() => null) : null
+  // 手工导入到已登记静默根内的书：入库即归属该根，不等下一轮扫描再收编；
+  // 否则期间「仅移除记录」不会写 watch_ignores，下一次扫描会把书当新书加回来。
+  const watchRootId = opts.watchRootId ?? findContainingRoot(watchRootsRepo.list(), bookPath)?.id ?? null
   const row = booksRepo.insert({
     title,
     filePath: bookPath,
@@ -225,12 +237,18 @@ async function insertBookFromCandidate(
     galleryId: gallery?.id ?? null,
     series: comic?.series ?? null,
     volume: comic?.number ?? null,
-    watchRootId: opts.watchRootId ?? null,
+    watchRootId,
     fileKey: opts.fileKey ?? null,
     fileMtimeMs: opts.fileMtimeMs ?? null,
   })
   // 手动重新导入同一路径：清掉之前的「移除但保留文件」忽略记录
   watchRootsRepo.removeIgnoreByPath(bookPath)
+  // 同一画廊的另一份副本此前也可能被忽略（gallery 级忽略）：显式导入即恢复整本画廊，
+  // 清掉所属根内的旧忽略，避免残留 ignore 在日后误挡重新出现的正常副本。
+  if (gallery?.id) {
+    const root = findContainingRoot(watchRootsRepo.list(), bookPath)
+    if (root) watchRootsRepo.removeIgnoreByGallery(root.id, gallery.id)
+  }
   // 刚落库的书：文件刚 stat 过、必然无阅读进度，不再回查
   missingCache.set(row.id, false)
   const author: [string, string] | undefined =
@@ -399,18 +417,22 @@ export const libraryService = {
     options?: { skipWatchIgnore?: boolean }
   ): void {
     const row = booksRepo.findById(id)
-    // 受静默监视的书：用户在软件里「移除记录但保留文件」后写入忽略表，避免下次扫描又冒出来
-    if (
-      row?.watch_root_id != null &&
-      !deleteFile &&
-      !options?.skipWatchIgnore &&
-      fs.existsSync(row.file_path)
-    ) {
-      watchRootsRepo.addIgnore(row.watch_root_id, row.file_path, Date.now())
-    }
+    // 只要文件/目录最终还留在磁盘上，就应写入忽略：一是「仅移除记录」；
+    // 二是图片文件夹即使点了「同时删除文件」也按约定保留目录（见 removeSourceFile）。
+    // 归属同时兼容尚未被扫描收编的手工导入行（watch_root_id 为空时按路径找 root）。
+    const roots = watchRootsRepo.list()
+    const rootId = row ? watchRootIdOf(row, roots) : null
     booksRepo.remove(id) // reading_progress 通过外键 ON DELETE CASCADE 级联删除
     missingCache.delete(id)
     if (deleteFile && row) removeSourceFile(row.file_path)
+    if (
+      row &&
+      rootId != null &&
+      !options?.skipWatchIgnore &&
+      fs.existsSync(row.file_path)
+    ) {
+      watchRootsRepo.addIgnore(rootId, row.file_path, Date.now(), row.gallery_id ?? null)
+    }
     pruneEmptyAuthorCollections()
   },
 
@@ -433,17 +455,25 @@ export const libraryService = {
       .filter((row): row is BookRow => Boolean(row))
     if (!rows.length) return []
 
-    if (!deleteFile && !options?.skipWatchIgnore) {
-      for (const row of rows) {
-        if (row.watch_root_id != null && fs.existsSync(row.file_path)) {
-          watchRootsRepo.addIgnore(row.watch_root_id, row.file_path, Date.now())
-        }
-      }
-    }
+    // 归属在删行前算好（roots 一次取全）；真正是否写 ignore 要等文件处置之后：
+    // 图片文件夹 deleteFile=true 时目录仍在，同样要写 ignore，否则下次扫描必回弹。
+    const roots = watchRootsRepo.list()
+    const ignoreCandidates = rows
+      .map((row) => ({ row, rootId: watchRootIdOf(row, roots) }))
+      .filter(
+        (item): item is { row: BookRow; rootId: number } =>
+          !options?.skipWatchIgnore && item.rootId != null
+      )
     booksRepo.removeMany(rows.map((row) => row.id)) // 进度 / 统计随外键级联清理
     for (const row of rows) missingCache.delete(row.id)
     if (deleteFile) {
       for (const row of rows) removeSourceFile(row.file_path)
+    }
+    const ignoredAt = Date.now()
+    for (const { row, rootId } of ignoreCandidates) {
+      if (fs.existsSync(row.file_path)) {
+        watchRootsRepo.addIgnore(rootId, row.file_path, ignoredAt, row.gallery_id ?? null)
+      }
     }
     // 整批删完后作者合集会空出来，一并清掉（否则文库页会留下空合集卡片）
     pruneEmptyAuthorCollections()

@@ -403,7 +403,12 @@ export interface WindowFullscreenState {
 export type LibraryChangedPayload =
   | { type: 'added'; bookIds: number[] }
   | { type: 'updated'; bookIds: number[] }
-  | { type: 'coverReady'; bookIds: number[] }
+  | {
+      type: 'coverReady'
+      bookIds: number[]
+      /** 就绪封面的直补数据：渲染层据此立刻把对应书卡的封面换上，不必等全量刷新 */
+      covers?: { id: number; coverUrl: string; totalPages: number }[]
+    }
   | { type: 'removed'; bookIds: number[] }
   | { type: 'missing'; bookIds: number[] }
   | { type: 'spaceChanged' }

@@ -323,11 +323,9 @@ watch(
 
 onMounted(() => {
   void load()
-  library.subscribeChanges()
 })
 
 onUnmounted(() => {
-  library.unsubscribeChanges()
   if (toastTimer) clearTimeout(toastTimer)
 })
 </script>

@@ -15,6 +15,7 @@ import { hasPageImages } from './dirService'
 import { readComicInfo } from './comicInfo'
 import { removeCover } from './coverService'
 import { diffWatch, type WatchBookRef, type WatchSnapshotEntry } from './watchDiff'
+import { findContainingRoot, isSameOrInside, pathKey } from './watchPath'
 import type { LibraryChangedPayload, SilentFolder, SilentSyncSummary } from '../../shared/types'
 import { isPagedImageFormat } from '../../shared/types'
 import * as logger from './logger'
@@ -64,17 +65,6 @@ function isDirectory(dirPath: string): boolean {
   } catch {
     return false
   }
-}
-
-function pathKey(p: string): string {
-  const resolved = path.resolve(p)
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
-}
-
-/** child 是否就是 parent 或在 parent 里面（Windows 大小写不敏感） */
-function isSameOrInside(parent: string, child: string): boolean {
-  const rel = path.relative(pathKey(parent), pathKey(child))
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
 }
 
 function normalizeTargets(
@@ -286,6 +276,10 @@ export function registerImportedDirs(
   const targets = normalizeTargets(collectionId, spaceId)
   const roots = watchRootsRepo.list()
   let changed = false
+  // 即便命中的静默根早已存在，也要安排一次扫描：手工导入可能刚往根里补了书，
+  // 需要扫描补文件身份并做一次对账。之前只在「新建 root」时调度，导致
+  // 导入已有的静默目录后 watch_root_id / file_key 长时间为空。
+  let shouldSync = false
   for (const input of inputPaths) {
     const real = resolveContainerFolder(input)
     if (!real) continue
@@ -296,6 +290,7 @@ export function registerImportedDirs(
           watchRootsRepo.updateTargets(conflict.id, targets.collectionId, targets.spaceId)
         }
       }
+      shouldSync = true
       continue
     }
     const row = watchRootsRepo.insert({
@@ -307,13 +302,35 @@ export function registerImportedDirs(
     roots.push(row)
     startWatcher(row)
     changed = true
+    shouldSync = true
     logger.info(`[watch] 导入文件夹自动登记静默：${real}`)
   }
   if (changed) {
     notifyWatchChanged()
-    // 稍等一拍再做首轮静默同步：收编已有同路径记录的文件身份，并拾取漏掉的项
-    scheduleSync(500)
   }
+  // 稍等一拍再做静默同步：收编已有同路径记录的文件身份，并拾取漏掉的项
+  if (shouldSync) scheduleSync(500)
+}
+
+/**
+ * 手工导入成功后调用：已登记静默根里的新书立即补 watch_root_id。
+ * 不依赖 500ms 后才启动的扫描——否则刚导完就点「仅移除记录」会因为归属为空
+ * 而写不进 watch_ignores，下一轮扫描又把书加回来。
+ */
+export function adoptImportedBooks(books: readonly { id: number; filePath: string }[]): void {
+  if (disposed || !books.length) return
+  const roots = watchRootsRepo.list()
+  if (!roots.length) return
+  let adopted = false
+  for (const book of books) {
+    const root = findContainingRoot(roots, book.filePath)
+    if (root) {
+      booksRepo.assignWatchRoot(book.id, root.id)
+      adopted = true
+    }
+  }
+  // 归属立即写入后，再安排一次延迟扫描补齐 file_key / mtime 并和其它条目对账
+  if (adopted) scheduleSync(500)
 }
 
 export async function removeFolder(id: number): Promise<void> {
@@ -427,8 +444,12 @@ async function doSyncAll(): Promise<SilentSyncSummary> {
   // 文件已消失的忽略项顺手清掉；「移除」之后文件又被改过（比如下载补全）的忽略失效，重新入库
   const activeByPath = new Map(activeEntries.map((e) => [e.path, e]))
   const ignoredByRoot = new Map<number, Set<string>>()
+  // 同一本画廊在静默目录里可能存在多份副本（如带空格 / 不带空格的目录名）：移除记录时按 gallery_id 一并忽略，
+  // 否则库里那份被忽略后，另一份副本下次扫描会被当成新书回弹
+  const ignoredGalleryByRoot = new Map<number, Set<string>>()
   for (const rootId of existingRoots.keys()) {
     const set = new Set<string>()
+    const galleries = new Set<string>()
     for (const ig of watchRootsRepo.listIgnores(rootId)) {
       if (!fs.existsSync(ig.file_path)) {
         watchRootsRepo.removeIgnore(rootId, ig.file_path)
@@ -440,8 +461,11 @@ async function doSyncAll(): Promise<SilentSyncSummary> {
         continue
       }
       set.add(ig.file_path)
+      // 旧版忽略项没有 gallery_id（NULL）：只按路径忽略，行为与之前一致
+      if (ig.gallery_id) galleries.add(ig.gallery_id)
     }
     ignoredByRoot.set(rootId, set)
+    ignoredGalleryByRoot.set(rootId, galleries)
   }
   const entriesToUse = activeEntries.filter((e) => !ignoredByRoot.get(e.rootId)?.has(e.path))
 
@@ -547,10 +571,14 @@ async function doSyncAll(): Promise<SilentSyncSummary> {
 
   // 4) 新增：刚出现/还在拷贝/下载没下完的先放一放。
   //    还在写的过几秒重扫；下载中断留下的半截书不反复排重扫（fs.watch 有新动静或 5 分钟兜底再看）
-  const deferred = plan.added.filter((e) => !isSettled(e))
+  // 忽略表按画廊 id 过滤新增候选：被移除记录的画廊，其同目录内的另一份副本也不回弹（也不参与静置等待/重扫）
+  const addedCandidates = plan.added.filter(
+    (e) => !(e.galleryId && ignoredGalleryByRoot.get(e.rootId)?.has(e.galleryId))
+  )
+  const deferred = addedCandidates.filter((e) => !isSettled(e))
   summary.skipped += deferred.length
   deferredFresh += deferred.filter(isRecent).length
-  let importable = plan.added.filter(isSettled)
+  let importable = addedCandidates.filter(isSettled)
   // 画廊 id 已在库（通常是同一本画廊在别处已有记录）：直接跳过，不再每次扫描都尝试入库刷日志
   const duplicateGallery = new Set<string>()
   for (const entry of importable) {

@@ -155,6 +155,11 @@ export const booksRepo = {
       .run(rootId, fileKey, fileMtimeMs, id)
   },
 
+  /** 手工导入后立即补静默归属；文件身份（file_key / mtime）留给随后的扫描补齐 */
+  assignWatchRoot(id: number, rootId: number): void {
+    getDatabase().prepare('UPDATE books SET watch_root_id = ? WHERE id = ?').run(rootId, id)
+  },
+
   /** 仅补写文件身份（老库升级 / 已有记录缺 file_key） */
   setFileIdentity(id: number, fileKey: string | null, fileMtimeMs: number | null): void {
     getDatabase()

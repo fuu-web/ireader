@@ -1,23 +1,10 @@
-<div align="center">
-
-# 📚 IReader
-
 <img src="pics/banner.svg" width="100%" alt="你的漫画收藏，只属于你自己的电脑" />
 
 **纯离线的本地漫画阅读器**
 
 `PDF` · `EPUB` · `CBZ / ZIP` · `MOBI` · `图片文件夹`
 
-导入 · 合集 · 沉浸阅读 · 断点续读
-
 [中文](./readme.md) · [English](./readme.en.md) · [日本語](./readme.ja.md)
-
-[![Electron](https://img.shields.io/badge/Electron-42-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
-[![Vue](https://img.shields.io/badge/Vue-3-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white)](https://vuejs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-F0C929?style=flat-square)](./LICENSE)
-![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-grey?style=flat-square)
 
 [📸 界面实拍](#-界面实拍) · [✨ 功能亮点](#-功能亮点) · [📥 下载安装](#-下载安装) · [⌨️ 快捷键](#%EF%B8%8F-快捷键) · [🧭 架构](#-架构)
 
